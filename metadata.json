@@ -1,0 +1,6 @@
+{
+  "name": "Alpona — Hyper-Local F-Commerce & Multi-Outlet Retail Platform",
+  "description": "Hyper-local fashion commerce storefront and role-scoped multi-outlet back-office engineered for Bangladesh retail, social-order capture, bKash/SSLCommerz/COD payments, and branch inventory control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

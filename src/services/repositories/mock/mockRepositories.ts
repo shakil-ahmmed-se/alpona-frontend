@@ -1,0 +1,2078 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  AuthorizationError,
+  assertCan,
+  assertDiscountWithinLimit,
+  assertRefundWithinLimit,
+  can,
+  hasOutletAccess,
+  scopeByOutlets,
+} from '../../../features/auth-rbac/permissions';
+import {
+  InventoryReservationEngine,
+  assertValidFulfillmentTransition,
+  assertValidOrderPaymentTransition,
+  type SimulatedGatewayOutcome,
+} from '../../../features/payments/stateMachine';
+import {
+  computeDeliveryFeePoisha,
+  evaluateCouponDiscountPoisha,
+} from '../../../features/cart/cartMath';
+import {
+  canCustomerCancelOrder,
+  normalizeBdPhone,
+} from '../../../features/checkout/checkoutHelpers';
+import {
+  CheckoutInputSchema,
+  CustomerProfileUpdateSchema,
+  OrderRefundSchema,
+  OutletCreateSchema,
+  PlatformSettingsPatchSchema,
+  ProductCreateWithVariantsSchema,
+  StaffQuickOrderSchema,
+  StaffUserSchema,
+  type CheckoutInput,
+  type CustomerProfileUpdateInput,
+  type OutletCreateInput,
+  type PlatformSettingsPatchInput,
+  type ProductCreateWithVariantsInput,
+  type StaffQuickOrderInput,
+  type StaffUserInput,
+  type StockAdjustmentInput,
+  type StockTransferCreateInput,
+} from '../../../shared/schemas/domain';
+import {
+  CourierPartner,
+  DeliveryMethod,
+  OrderFulfillmentStatus,
+  OrderPaymentStatus,
+  PaymentAttemptStatus,
+  PaymentProviderCode,
+  Role,
+  StockTransferStatus,
+  type AuditLog,
+  type AuthContext,
+  type Category,
+  type Customer,
+  type DeliveryZone,
+  type InventoryItem,
+  type Invoice,
+  type Order,
+  type Outlet,
+  type PaymentAttempt,
+  type Poisha,
+  type Product,
+  type Refund,
+  type Shipment,
+  type StockMovement,
+  type StockTransfer,
+  type User,
+  type Variant,
+} from '../../../shared/types/domain';
+import { getCategoryPreviewImage } from '../../../features/catalog/productPreview';
+import {
+  computeProductStockRecord,
+  filterAndRankProductsByQuery,
+} from '../../../features/catalog/searchAndStock';
+import { calculateLineTotalPoisha, calculateOrderTotals } from '../../../shared/utils/money';
+import { assertValidSession, mockDbStore } from '../../mockDb';
+import type {
+  AuthRepository,
+  CustomerRepository,
+  InventoryRepository,
+  OrderFilterParams,
+  OrderRepository,
+  OrderTrackingBundle,
+  PlatformSettings,
+  ProductDetailAggregate,
+  ProductFilterParams,
+  ProductListResult,
+  ProductRepository,
+  SettingsRepository,
+} from '../interfaces';
+
+const failedLoginAttempts = new Map<string, { count: number; lockedUntil: number }>();
+
+export class MockAuthRepository implements AuthRepository {
+  private currentSession: AuthContext | null = null;
+
+  async login(email: string, password: string): Promise<AuthContext> {
+    await mockDbStore.simulateNetwork(false);
+    const normalized = email.trim().toLowerCase();
+    const lock = failedLoginAttempts.get(normalized);
+    if (lock && lock.lockedUntil > Date.now()) {
+      throw new Error('auth.rateLimited');
+    }
+
+    const db = mockDbStore.getDb();
+    const cred = db.credentials.find(
+      (c) => c.email.toLowerCase() === normalized && c.password === password,
+    );
+    if (!cred) {
+      const nextCount = (lock?.count ?? 0) + 1;
+      failedLoginAttempts.set(normalized, {
+        count: nextCount,
+        lockedUntil: nextCount >= 5 ? Date.now() + 30_000 : 0,
+      });
+      throw new Error('auth.invalidCredentials');
+    }
+
+    const user = db.users.find((u) => u.id === cred.userId && u.isActive);
+    if (!user) {
+      throw new Error('auth.invalidCredentials');
+    }
+
+    failedLoginAttempts.delete(normalized);
+    const session: AuthContext = {
+      user,
+      token: `mock-jwt-${user.id}-${Date.now()}`,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    };
+    this.currentSession = session;
+    mockDbStore.saveSession(session);
+    return session;
+  }
+
+  async getSession(): Promise<AuthContext | null> {
+    const session = this.currentSession ?? mockDbStore.loadSession();
+    if (!session) return null;
+    if (Date.parse(session.expiresAt) <= Date.now()) {
+      await this.logout();
+      return null;
+    }
+    this.currentSession = session;
+    return session;
+  }
+
+  async logout(): Promise<void> {
+    this.currentSession = null;
+    mockDbStore.saveSession(null);
+  }
+}
+
+export class MockProductRepository implements ProductRepository {
+  async list(params: ProductFilterParams): Promise<ProductListResult> {
+    await mockDbStore.simulateNetwork(true);
+    const db = mockDbStore.getDb();
+    let list = db.products.filter((p) => p.isPublished);
+    let fuzzyMatched = false;
+
+    if (params.categorySlug && params.categorySlug !== 'all') {
+      const targetCat = db.categories.find((c) => c.slug === params.categorySlug);
+      if (targetCat) {
+        const childIds = db.categories
+          .filter((c) => c.parentId === targetCat.id)
+          .map((c) => c.id);
+        const allowedCatIds = new Set([targetCat.id, ...childIds]);
+        list = list.filter((p) => allowedCatIds.has(p.categoryId));
+      }
+    }
+
+    if (params.query?.trim()) {
+      const ranked = filterAndRankProductsByQuery(list, params.query);
+      list = ranked.items;
+      fuzzyMatched = ranked.fuzzyMatched;
+    }
+
+    if (params.discountedOnly) {
+      list = list.filter((p) => p.discountPricePoisha !== null);
+    }
+
+    if (params.color || params.size || params.inStockOnly) {
+      list = list.filter((p) => {
+        const prodVariants = db.variants.filter((v) => v.productId === p.id);
+        return prodVariants.some((v) => {
+          if (params.color && v.colorName.toLowerCase() !== params.color.toLowerCase()) return false;
+          if (params.size && v.size.toLowerCase() !== params.size.toLowerCase()) return false;
+          if (params.inStockOnly) {
+            const avail = db.inventory
+              .filter((inv) => inv.variantId === v.id)
+              .reduce((sum, inv) => sum + Math.max(0, inv.onHand - inv.reserved), 0);
+            if (avail <= 0) return false;
+          }
+          return true;
+        });
+      });
+    }
+
+    if (params.minPricePoisha !== undefined) {
+      list = list.filter((p) => (p.discountPricePoisha ?? p.basePricePoisha) >= params.minPricePoisha!);
+    }
+    if (params.maxPricePoisha !== undefined) {
+      list = list.filter((p) => (p.discountPricePoisha ?? p.basePricePoisha) <= params.maxPricePoisha!);
+    }
+
+    if (!fuzzyMatched) {
+      switch (params.sort) {
+        case 'price_asc':
+          list = [...list].sort(
+            (a, b) => (a.discountPricePoisha ?? a.basePricePoisha) - (b.discountPricePoisha ?? b.basePricePoisha),
+          );
+          break;
+        case 'price_desc':
+          list = [...list].sort(
+            (a, b) => (b.discountPricePoisha ?? b.basePricePoisha) - (a.discountPricePoisha ?? a.basePricePoisha),
+          );
+          break;
+        case 'popular':
+          list = [...list].sort((a, b) => b.rating - a.rating);
+          break;
+        case 'newest':
+        default:
+          list = [...list].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+          break;
+      }
+    }
+
+    const page = params.page ?? 1;
+    const pageSize = params.pageSize ?? 24;
+    const start = (page - 1) * pageSize;
+    const pageItems = list.slice(start, start + pageSize);
+    const pageProductIds = new Set(pageItems.map((p) => p.id));
+    const pageVariants = db.variants.filter((v) => pageProductIds.has(v.productId));
+    const stockByProduct = computeProductStockRecord(pageVariants, db.inventory);
+
+    return {
+      items: pageItems,
+      total: list.length,
+      fuzzyMatched,
+      stockByProduct,
+    };
+  }
+
+  async getBySlug(slug: string): Promise<ProductDetailAggregate | null> {
+    await mockDbStore.simulateNetwork(true);
+    const db = mockDbStore.getDb();
+    const product = db.products.find((p) => p.slug === slug);
+    if (!product) return null;
+    const category = db.categories.find((c) => c.id === product.categoryId)!;
+    const images = db.productImages
+      .filter((img) => img.productId === product.id)
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+    const variants = db.variants.filter((v) => v.productId === product.id);
+    const variantIds = new Set(variants.map((v) => v.id));
+    const inventory = db.inventory.filter((inv) => variantIds.has(inv.variantId));
+    return { product, category, images, variants, inventory };
+  }
+
+  async listCategories(): Promise<Category[]> {
+    await mockDbStore.simulateNetwork(false);
+    return [...mockDbStore.getDb().categories].sort((a, b) => a.sortOrder - b.sortOrder);
+  }
+
+  async listCatalogIndex(): Promise<{ products: Product[]; variants: Variant[] }> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    return {
+      products: [...db.products],
+      variants: [...db.variants],
+    };
+  }
+
+  async create(auth: AuthContext, input: Omit<Product, 'id' | 'createdAt'>): Promise<Product> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'catalog:create');
+    const db = mockDbStore.getDb();
+    const created: Product = {
+      ...input,
+      id: `prod-${Date.now()}`,
+      createdAt: new Date().toISOString(),
+    };
+    db.products.unshift(created);
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: null,
+      action: 'catalog:create',
+      entityType: 'product',
+      entityId: created.id,
+      beforeSummary: null,
+      afterSummary: created.nameEn,
+      createdAt: created.createdAt,
+    });
+    mockDbStore.persist();
+    return created;
+  }
+
+  async createWithVariants(
+    auth: AuthContext,
+    rawInput: ProductCreateWithVariantsInput,
+  ): Promise<ProductDetailAggregate> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'catalog:create');
+    const input = ProductCreateWithVariantsSchema.parse(rawInput);
+    const db = mockDbStore.getDb();
+
+    if (db.products.some((p) => p.slug === input.slug)) {
+      throw new Error(`Slug "${input.slug}" already exists`);
+    }
+    const category = db.categories.find((c) => c.id === input.categoryId);
+    if (!category) {
+      throw new Error(`Category "${input.categoryId}" not found`);
+    }
+
+    const now = new Date().toISOString();
+    const productId = `prod-${Date.now()}`;
+    const product: Product = {
+      id: productId,
+      categoryId: input.categoryId,
+      slug: input.slug,
+      nameEn: input.nameEn,
+      nameBn: input.nameBn,
+      brand: input.brand,
+      fabric: input.fabric,
+      descriptionEn: input.descriptionEn,
+      descriptionBn: input.descriptionBn,
+      basePricePoisha: input.basePricePoisha,
+      discountPricePoisha: input.discountPricePoisha,
+      rating: 4.8,
+      tags: input.tags,
+      isPublished: input.isPublished,
+      createdAt: now,
+    };
+    db.products.unshift(product);
+
+    const previewUrl = getCategoryPreviewImage(input.categoryId);
+    const images = input.colors.map((c, idx) => ({
+      id: `img-${productId}-${idx}`,
+      productId,
+      colorName: c.colorName,
+      colorHex: c.colorHex,
+      url: previewUrl,
+      altText: `${input.nameEn} in ${c.colorName}`,
+      sortOrder: idx,
+    }));
+    db.productImages.push(...images);
+
+    const effectivePoisha = input.discountPricePoisha ?? input.basePricePoisha;
+    const skuPrefix = `ALP-${String(db.products.length).padStart(2, '0')}`;
+    const createdVariants: Variant[] = [];
+    const createdInventory: InventoryItem[] = [];
+
+    for (const c of input.colors) {
+      for (const size of input.sizes) {
+        const variant: Variant = {
+          id: `var-${productId}-${c.colorName.toLowerCase().replace(/\s+/g, '-')}-${size.toLowerCase()}`,
+          productId,
+          sku: `${skuPrefix}-${c.colorName.slice(0, 3).toUpperCase()}-${size.toUpperCase()}`,
+          colorName: c.colorName,
+          colorHex: c.colorHex,
+          size,
+          priceOverridePoisha: null,
+          costPoisha: Math.round(effectivePoisha * 0.58),
+        };
+        createdVariants.push(variant);
+        db.variants.push(variant);
+
+        for (const outlet of db.outlets) {
+          const inv: InventoryItem = {
+            variantId: variant.id,
+            outletId: outlet.id,
+            onHand: input.initialStockPerOutlet,
+            reserved: 0,
+            reorderLevel: 3,
+            updatedAt: now,
+          };
+          createdInventory.push(inv);
+          db.inventory.push(inv);
+        }
+      }
+    }
+
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: null,
+      action: 'catalog:create',
+      entityType: 'product',
+      entityId: product.id,
+      beforeSummary: null,
+      afterSummary: `${product.nameEn} (${createdVariants.length} variants)`,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return {
+      product,
+      category,
+      images,
+      variants: createdVariants,
+      inventory: createdInventory,
+    };
+  }
+
+  async update(auth: AuthContext, id: string, patch: Partial<Product>): Promise<Product> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'catalog:update');
+    const db = mockDbStore.getDb();
+    const idx = db.products.findIndex((p) => p.id === id);
+    if (idx === -1) throw new Error('Product not found');
+    const prev = db.products[idx];
+    const updated = { ...prev, ...patch };
+    db.products[idx] = updated;
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: null,
+      action: 'catalog:update',
+      entityType: 'product',
+      entityId: id,
+      beforeSummary: `price=${prev.basePricePoisha}, pub=${prev.isPublished}`,
+      afterSummary: `price=${updated.basePricePoisha}, pub=${updated.isPublished}`,
+      createdAt: new Date().toISOString(),
+    });
+    mockDbStore.persist();
+    return updated;
+  }
+}
+
+export class MockOrderRepository implements OrderRepository {
+  async list(auth: AuthContext, filters?: OrderFilterParams): Promise<Order[]> {
+    await mockDbStore.simulateNetwork(true);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+
+    let rows: Order[];
+    if (valid.user.role === Role.Customer) {
+      assertCan(valid.user, 'order:read:own');
+      const customerIds = new Set(
+        db.customers.filter((c) => c.userId === valid.user.id).map((c) => c.id),
+      );
+      rows = db.orders.filter((o) => customerIds.has(o.customerId));
+    } else {
+      assertCan(valid.user, 'order:read:outlet');
+      rows = scopeByOutlets(valid.user, db.orders, filters?.outletId);
+    }
+
+    if (filters?.fulfillmentStatus) {
+      rows = rows.filter((o) => o.fulfillmentStatus === filters.fulfillmentStatus);
+    }
+    if (filters?.channel) {
+      rows = rows.filter((o) => o.channel === filters.channel);
+    }
+    if (filters?.query?.trim()) {
+      const q = filters.query.trim().toLowerCase();
+      rows = rows.filter(
+        (o) =>
+          o.orderNumber.toLowerCase().includes(q) ||
+          o.shippingAddress.recipientName.toLowerCase().includes(q) ||
+          o.shippingAddress.phone.includes(q),
+      );
+    }
+
+    return [...rows].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  }
+
+  async getById(auth: AuthContext, orderId: string): Promise<Order | null> {
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order) return null;
+
+    if (valid.user.role === Role.Customer) {
+      const cust = db.customers.find((c) => c.id === order.customerId);
+      if (!cust || cust.userId !== valid.user.id) {
+        throw new AuthorizationError('Cannot view another customer order');
+      }
+      return order;
+    }
+
+    if (!hasOutletAccess(valid.user, order.outletId)) {
+      throw new AuthorizationError('Order belongs to another outlet');
+    }
+    return order;
+  }
+
+  async getOrderBundle(auth: AuthContext, orderId: string): Promise<OrderTrackingBundle | null> {
+    const order = await this.getById(auth, orderId);
+    if (!order) return null;
+    const db = mockDbStore.getDb();
+    const outlet = db.outlets.find((o) => o.id === order.outletId) ?? db.outlets[0];
+    const attempts = db.payments
+      .filter((p) => p.orderId === order.id)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    const invoice = db.invoices.find((inv) => inv.orderId === order.id) ?? null;
+    const shipment = db.shipments.find((s) => s.orderId === order.id) ?? null;
+    return { order, outlet, attempts, invoice, shipment };
+  }
+
+  private ensureInvoiceForOrder(order: Order): Invoice {
+    const db = mockDbStore.getDb();
+    const existing = db.invoices.find((inv) => inv.orderId === order.id);
+    if (existing) return existing;
+    const outlet = db.outlets.find((o) => o.id === order.outletId);
+    const prefix = outlet?.invoicePrefix ?? 'OUT01';
+    const inv: Invoice = {
+      id: `inv-${order.id}`,
+      invoiceNumber: `${prefix}-2026-${String(1000 + db.invoices.length + 1)}`,
+      orderId: order.id,
+      outletId: order.outletId,
+      issuedAt: new Date().toISOString(),
+      subtotalPoisha: order.subtotalPoisha,
+      discountPoisha: order.discountPoisha,
+      vatPoisha: order.vatPoisha,
+      deliveryFeePoisha: order.deliveryFeePoisha,
+      grandTotalPoisha: order.grandTotalPoisha,
+    };
+    db.invoices.unshift(inv);
+    return inv;
+  }
+
+  async createCheckoutOrder(
+    rawInput: CheckoutInput,
+    staffAuth?: AuthContext,
+  ): Promise<{ order: Order; initialAttempt: PaymentAttempt | null }> {
+    await mockDbStore.simulateNetwork(false);
+    const input = CheckoutInputSchema.parse(rawInput);
+    const db = mockDbStore.getDb();
+
+    if (staffAuth && staffAuth.user.role !== Role.Customer) {
+      const valid = assertValidSession(staffAuth);
+      assertCan(valid.user, 'order:create:social', { outletId: input.outletId });
+    }
+
+    const existing = db.orders.find((o) => o.idempotencyKey === input.idempotencyKey);
+    if (existing) {
+      const attempt = db.payments.find((p) => p.orderId === existing.id) ?? null;
+      return { order: existing, initialAttempt: attempt };
+    }
+
+    const existingCustomer = db.customers.find((c) => c.phone === input.shippingAddress.phone);
+    if (existingCustomer?.isBlocked) {
+      throw new Error(`Customer blocked: ${existingCustomer.blockReason ?? 'Policy restriction'}`);
+    }
+    if (
+      input.paymentMethod === PaymentProviderCode.Cod &&
+      existingCustomer &&
+      existingCustomer.codFailedCount >= db.settings.codFailBlockThreshold
+    ) {
+      throw new Error(
+        'COD is restricted for this phone number due to prior failed deliveries. Please pay via bKash or SSLCommerz.',
+      );
+    }
+
+    const engine = new InventoryReservationEngine(db.inventory);
+    const orderId = `ord-${Date.now()}`;
+    const resolvedItems = input.items.map((line, idx) => {
+      const variant = db.variants.find((v) => v.sku === line.variantSku);
+      if (!variant) throw new Error(`Unknown variant SKU: ${line.variantSku}`);
+      const product = db.products.find((p) => p.id === variant.productId);
+      if (!product) throw new Error(`Missing product for ${line.variantSku}`);
+      const unitPricePoisha =
+        variant.priceOverridePoisha ?? product.discountPricePoisha ?? product.basePricePoisha;
+      return {
+        id: `oi-${orderId}-${idx}`,
+        orderId,
+        variantId: variant.id,
+        sku: variant.sku,
+        productName: product.nameEn,
+        colorName: variant.colorName,
+        size: variant.size,
+        qty: line.qty,
+        unitPricePoisha,
+        lineTotalPoisha: calculateLineTotalPoisha(unitPricePoisha, line.qty),
+      };
+    });
+
+    const reserveRes = engine.reserve(
+      orderId,
+      input.outletId,
+      resolvedItems.map((i) => ({ variantId: i.variantId, qty: i.qty })),
+    );
+    if (!reserveRes.ok) {
+      throw new Error(reserveRes.error ?? 'Insufficient stock');
+    }
+
+    const rawSubtotal = resolvedItems.reduce((sum, i) => sum + i.lineTotalPoisha, 0);
+    const coupon = input.couponCode
+      ? db.coupons.find((c) => c.code.toUpperCase() === input.couponCode?.trim().toUpperCase()) ??
+        null
+      : null;
+    const { discountPoisha } = evaluateCouponDiscountPoisha(coupon, rawSubtotal);
+    if (coupon && discountPoisha > 0) {
+      coupon.usedCount += 1;
+    }
+
+    const zone =
+      input.deliveryMethod === DeliveryMethod.OutletPickup
+        ? db.deliveryZones.find((z) => z.code === 'OUTLET_PICKUP')
+        : db.deliveryZones.find((z) => z.id === input.deliveryZoneId) ?? db.deliveryZones[0];
+
+    const deliveryFeePoisha = computeDeliveryFeePoisha(zone, rawSubtotal - discountPoisha);
+
+    const totals = calculateOrderTotals({
+      lineTotalsPoisha: resolvedItems.map((i) => i.lineTotalPoisha),
+      discountPoisha,
+      vatRatePercent: db.settings.vatRatePercent,
+      deliveryFeePoisha,
+    });
+
+    const customerId = existingCustomer?.id ?? `cust-${Date.now()}`;
+    if (!existingCustomer) {
+      db.customers.push({
+        id: customerId,
+        userId: staffAuth?.user.role === Role.Customer ? staffAuth.user.id : null,
+        name: input.shippingAddress.recipientName,
+        phone: input.shippingAddress.phone,
+        email: input.email || null,
+        tags: ['New'],
+        notes: '',
+        codFailedCount: 0,
+        isBlocked: false,
+        blockReason: null,
+        lifetimeValuePoisha: 0,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    const now = new Date().toISOString();
+    const isCod = input.paymentMethod === PaymentProviderCode.Cod;
+    const order: Order = {
+      id: orderId,
+      orderNumber: `ALP-2026-${1000 + db.orders.length + 1}`,
+      idempotencyKey: input.idempotencyKey,
+      outletId: input.outletId,
+      customerId,
+      staffId: staffAuth && staffAuth.user.role !== Role.Customer ? staffAuth.user.id : null,
+      channel: input.channel,
+      utmSource: input.utmSource,
+      deliveryMethod: input.deliveryMethod,
+      deliveryZoneId: zone?.id ?? null,
+      shippingAddress: input.shippingAddress,
+      deliveryNotes: input.deliveryNotes,
+      paymentMethod: input.paymentMethod,
+      paymentStatus: isCod ? OrderPaymentStatus.CodPending : OrderPaymentStatus.PendingPayment,
+      fulfillmentStatus: isCod ? OrderFulfillmentStatus.Confirmed : OrderFulfillmentStatus.Pending,
+      subtotalPoisha: totals.subtotalPoisha,
+      discountPoisha: totals.discountPoisha,
+      vatPoisha: totals.vatPoisha,
+      deliveryFeePoisha: totals.deliveryFeePoisha,
+      grandTotalPoisha: totals.grandTotalPoisha,
+      couponCode: discountPoisha > 0 && coupon ? coupon.code : null,
+      reservationExpiresAt: new Date(
+        Date.now() + db.settings.reservationTtlMinutes * 60 * 1000,
+      ).toISOString(),
+      items: resolvedItems,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    for (const item of resolvedItems) {
+      const inv = db.inventory.find(
+        (r) => r.variantId === item.variantId && r.outletId === input.outletId,
+      );
+      if (inv) {
+        inv.reserved += item.qty;
+        inv.updatedAt = now;
+      }
+    }
+
+    const attempt: PaymentAttempt = {
+      id: `pay-${orderId}-1`,
+      orderId,
+      provider: input.paymentMethod,
+      attemptStatus: isCod ? PaymentAttemptStatus.Pending : PaymentAttemptStatus.Initiated,
+      amountPoisha: totals.grandTotalPoisha,
+      gatewayPaymentId: isCod ? null : `GW-${Date.now()}`,
+      trxId: null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.orders.unshift(order);
+    db.payments.unshift(attempt);
+    if (isCod) {
+      this.ensureInvoiceForOrder(order);
+    }
+    mockDbStore.persist();
+    return { order, initialAttempt: attempt };
+  }
+
+  async createStaffOrder(
+    auth: AuthContext,
+    rawInput: StaffQuickOrderInput,
+  ): Promise<OrderTrackingBundle> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const input = StaffQuickOrderSchema.parse(rawInput);
+    assertCan(valid.user, 'order:create:social', { outletId: input.outletId });
+
+    if (input.staffDiscountPercent > 0) {
+      assertCan(valid.user, 'order:discount:apply', { outletId: input.outletId });
+      assertDiscountWithinLimit(valid.user.role, input.staffDiscountPercent);
+    }
+
+    const db = mockDbStore.getDb();
+    const existing = db.orders.find((o) => o.idempotencyKey === input.idempotencyKey);
+    if (existing) {
+      const bundle = await this.getOrderBundle(valid, existing.id);
+      if (bundle) return bundle;
+    }
+
+    const existingCustomer = db.customers.find((c) => c.phone === input.shippingAddress.phone);
+    if (existingCustomer?.isBlocked) {
+      throw new Error(`Customer blocked: ${existingCustomer.blockReason ?? 'Policy restriction'}`);
+    }
+    if (
+      input.paymentMethod === PaymentProviderCode.Cod &&
+      !input.collectPaymentNow &&
+      existingCustomer &&
+      existingCustomer.codFailedCount >= db.settings.codFailBlockThreshold
+    ) {
+      throw new Error(
+        'COD is restricted for this phone number due to prior failed deliveries. Collect upfront payment or choose bKash/SSLCommerz.',
+      );
+    }
+
+    const engine = new InventoryReservationEngine(db.inventory);
+    const orderId = `ord-${Date.now()}`;
+    const resolvedItems = input.items.map((line, idx) => {
+      const variant = db.variants.find((v) => v.sku === line.variantSku);
+      if (!variant) throw new Error(`Unknown variant SKU: ${line.variantSku}`);
+      const product = db.products.find((p) => p.id === variant.productId);
+      if (!product) throw new Error(`Missing product for ${line.variantSku}`);
+      const unitPricePoisha =
+        variant.priceOverridePoisha ?? product.discountPricePoisha ?? product.basePricePoisha;
+      return {
+        id: `oi-${orderId}-${idx}`,
+        orderId,
+        variantId: variant.id,
+        sku: variant.sku,
+        productName: product.nameEn,
+        colorName: variant.colorName,
+        size: variant.size,
+        qty: line.qty,
+        unitPricePoisha,
+        lineTotalPoisha: calculateLineTotalPoisha(unitPricePoisha, line.qty),
+      };
+    });
+
+    const reserveRes = engine.reserve(
+      orderId,
+      input.outletId,
+      resolvedItems.map((i) => ({ variantId: i.variantId, qty: i.qty })),
+    );
+    if (!reserveRes.ok) {
+      throw new Error(reserveRes.error ?? 'Insufficient stock');
+    }
+
+    const rawSubtotal = resolvedItems.reduce((sum, i) => sum + i.lineTotalPoisha, 0);
+    const coupon = input.couponCode
+      ? db.coupons.find((c) => c.code.toUpperCase() === input.couponCode?.trim().toUpperCase()) ?? null
+      : null;
+    const { discountPoisha: couponDiscountPoisha } = evaluateCouponDiscountPoisha(coupon, rawSubtotal);
+    const staffDiscountPoisha = Math.round((rawSubtotal * input.staffDiscountPercent) / 100);
+    const discountPoisha = Math.min(rawSubtotal, couponDiscountPoisha + staffDiscountPoisha);
+    if (coupon && couponDiscountPoisha > 0) {
+      coupon.usedCount += 1;
+    }
+
+    const zone =
+      input.deliveryMethod === DeliveryMethod.OutletPickup
+        ? db.deliveryZones.find((z) => z.code === 'OUTLET_PICKUP')
+        : db.deliveryZones.find((z) => z.id === input.deliveryZoneId) ?? db.deliveryZones[0];
+    const deliveryFeePoisha = computeDeliveryFeePoisha(zone, rawSubtotal - discountPoisha);
+
+    const totals = calculateOrderTotals({
+      lineTotalsPoisha: resolvedItems.map((i) => i.lineTotalPoisha),
+      discountPoisha,
+      vatRatePercent: db.settings.vatRatePercent,
+      deliveryFeePoisha,
+    });
+
+    const customerId = existingCustomer?.id ?? `cust-${Date.now()}`;
+    if (!existingCustomer) {
+      db.customers.push({
+        id: customerId,
+        userId: null,
+        name: input.shippingAddress.recipientName,
+        phone: input.shippingAddress.phone,
+        email: input.email || null,
+        tags: [input.channel === 'pos' ? 'POS' : 'Social'],
+        notes: '',
+        codFailedCount: 0,
+        isBlocked: false,
+        blockReason: null,
+        lifetimeValuePoisha: 0,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    const now = new Date().toISOString();
+    const isPaidNow = input.collectPaymentNow;
+    const isCod = input.paymentMethod === PaymentProviderCode.Cod;
+    const isPosDelivered = isPaidNow && input.deliveryMethod === DeliveryMethod.OutletPickup;
+
+    const order: Order = {
+      id: orderId,
+      orderNumber: `ALP-2026-${1000 + db.orders.length + 1}`,
+      idempotencyKey: input.idempotencyKey,
+      outletId: input.outletId,
+      customerId,
+      staffId: valid.user.id,
+      channel: input.channel,
+      utmSource: input.utmSource,
+      deliveryMethod: input.deliveryMethod,
+      deliveryZoneId: zone?.id ?? null,
+      shippingAddress: input.shippingAddress,
+      deliveryNotes: input.deliveryNotes,
+      paymentMethod: input.paymentMethod,
+      paymentStatus: isPaidNow
+        ? OrderPaymentStatus.Paid
+        : isCod
+          ? OrderPaymentStatus.CodPending
+          : OrderPaymentStatus.PendingPayment,
+      fulfillmentStatus: isPosDelivered
+        ? OrderFulfillmentStatus.Delivered
+        : isPaidNow || isCod
+          ? OrderFulfillmentStatus.Confirmed
+          : OrderFulfillmentStatus.Pending,
+      subtotalPoisha: totals.subtotalPoisha,
+      discountPoisha: totals.discountPoisha,
+      vatPoisha: totals.vatPoisha,
+      deliveryFeePoisha: totals.deliveryFeePoisha,
+      grandTotalPoisha: totals.grandTotalPoisha,
+      couponCode:
+        couponDiscountPoisha > 0 && coupon
+          ? coupon.code
+          : input.staffDiscountPercent > 0
+            ? `STAFF-${input.staffDiscountPercent}%`
+            : null,
+      reservationExpiresAt: isPaidNow
+        ? null
+        : new Date(Date.now() + db.settings.reservationTtlMinutes * 60 * 1000).toISOString(),
+      items: resolvedItems,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    for (const item of resolvedItems) {
+      const inv = db.inventory.find(
+        (r) => r.variantId === item.variantId && r.outletId === input.outletId,
+      );
+      if (inv) {
+        if (isPaidNow) {
+          const before = inv.onHand;
+          inv.onHand = Math.max(0, inv.onHand - item.qty);
+          inv.updatedAt = now;
+          db.stockMovements.unshift({
+            id: `mov-${order.id}-${item.variantId}`,
+            variantId: item.variantId,
+            outletId: order.outletId,
+            beforeOnHand: before,
+            delta: -item.qty,
+            afterOnHand: inv.onHand,
+            reason: 'sale',
+            referenceType: 'order',
+            referenceId: order.id,
+            actorId: valid.user.id,
+            createdAt: now,
+          });
+        } else {
+          inv.reserved += item.qty;
+          inv.updatedAt = now;
+        }
+      }
+    }
+
+    if (isPaidNow && existingCustomer) {
+      existingCustomer.lifetimeValuePoisha += totals.grandTotalPoisha;
+    }
+
+    const attempt: PaymentAttempt = {
+      id: `pay-${orderId}-1`,
+      orderId,
+      provider: input.paymentMethod,
+      attemptStatus: isPaidNow
+        ? PaymentAttemptStatus.Success
+        : isCod
+          ? PaymentAttemptStatus.Pending
+          : PaymentAttemptStatus.Initiated,
+      amountPoisha: totals.grandTotalPoisha,
+      gatewayPaymentId: isCod ? null : `GW-${Date.now()}`,
+      trxId: isPaidNow ? `POS-${Date.now().toString().slice(-6)}` : null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.orders.unshift(order);
+    db.payments.unshift(attempt);
+    const invoice = isPaidNow || isCod ? this.ensureInvoiceForOrder(order) : null;
+
+    if (input.staffDiscountPercent > 0) {
+      db.auditLogs.unshift({
+        id: `aud-${Date.now()}-disc`,
+        actorId: valid.user.id,
+        actorRole: valid.user.role,
+        outletId: order.outletId,
+        action: 'order:discount:apply',
+        entityType: 'order',
+        entityId: order.id,
+        beforeSummary: `${rawSubtotal} poisha`,
+        afterSummary: `${input.staffDiscountPercent}% staff discount (${discountPoisha} poisha)`,
+        createdAt: now,
+      });
+    }
+
+    mockDbStore.persist();
+    const outlet = db.outlets.find((o) => o.id === order.outletId) ?? db.outlets[0];
+    return { order, outlet, attempts: [attempt], invoice, shipment: null };
+  }
+
+  async collectCodPayment(auth: AuthContext, orderId: string): Promise<Order> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found');
+    assertCan(valid.user, 'payment:collect_cod', { outletId: order.outletId });
+
+    if (order.paymentStatus === OrderPaymentStatus.Paid) {
+      return order;
+    }
+    assertValidOrderPaymentTransition(order.paymentStatus, OrderPaymentStatus.Paid);
+
+    const now = new Date().toISOString();
+    for (const item of order.items) {
+      const inv = db.inventory.find(
+        (r) => r.variantId === item.variantId && r.outletId === order.outletId,
+      );
+      if (inv && inv.reserved >= item.qty) {
+        const before = inv.onHand;
+        inv.reserved = Math.max(0, inv.reserved - item.qty);
+        inv.onHand = Math.max(0, inv.onHand - item.qty);
+        inv.updatedAt = now;
+        db.stockMovements.unshift({
+          id: `mov-cod-${order.id}-${item.variantId}`,
+          variantId: item.variantId,
+          outletId: order.outletId,
+          beforeOnHand: before,
+          delta: -item.qty,
+          afterOnHand: inv.onHand,
+          reason: 'sale',
+          referenceType: 'order',
+          referenceId: order.id,
+          actorId: valid.user.id,
+          createdAt: now,
+        });
+      }
+    }
+
+    order.paymentStatus = OrderPaymentStatus.Paid;
+    order.reservationExpiresAt = null;
+    order.updatedAt = now;
+
+    const latestAttempt = db.payments.find((p) => p.orderId === order.id);
+    if (latestAttempt) {
+      latestAttempt.attemptStatus = PaymentAttemptStatus.Success;
+      latestAttempt.trxId = `COD-${Date.now().toString().slice(-6)}`;
+      latestAttempt.updatedAt = now;
+    }
+    const cust = db.customers.find((c) => c.id === order.customerId);
+    if (cust) {
+      cust.lifetimeValuePoisha += order.grandTotalPoisha;
+    }
+    this.ensureInvoiceForOrder(order);
+    db.auditLogs.unshift({
+      id: `aud-cod-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: order.outletId,
+      action: 'payment:collect_cod',
+      entityType: 'order',
+      entityId: order.id,
+      beforeSummary: OrderPaymentStatus.CodPending,
+      afterSummary: OrderPaymentStatus.Paid,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return order;
+  }
+
+  async transitionStatus(
+    auth: AuthContext,
+    orderId: string,
+    nextStatus: OrderFulfillmentStatus,
+  ): Promise<Order> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found');
+
+    if (nextStatus === OrderFulfillmentStatus.Cancelled) {
+      const isPostShip =
+        order.fulfillmentStatus === OrderFulfillmentStatus.Shipped ||
+        order.fulfillmentStatus === OrderFulfillmentStatus.Delivered;
+      assertCan(
+        valid.user,
+        isPostShip ? 'order:cancel:post_ship' : 'order:cancel:pre_ship',
+        { outletId: order.outletId },
+      );
+    } else {
+      assertCan(valid.user, 'order:update:status', { outletId: order.outletId });
+    }
+
+    const prevStatus = order.fulfillmentStatus;
+    assertValidFulfillmentTransition(prevStatus, nextStatus);
+
+    const now = new Date().toISOString();
+    if (nextStatus === OrderFulfillmentStatus.Cancelled) {
+      for (const item of order.items) {
+        const inv = db.inventory.find(
+          (r) => r.variantId === item.variantId && r.outletId === order.outletId,
+        );
+        if (inv) {
+          if (inv.reserved >= item.qty) {
+            inv.reserved = Math.max(0, inv.reserved - item.qty);
+          } else if (order.paymentStatus === OrderPaymentStatus.Paid) {
+            const before = inv.onHand;
+            inv.onHand += item.qty;
+            db.stockMovements.unshift({
+              id: `mov-cancel-${order.id}-${item.variantId}-${Date.now()}`,
+              variantId: item.variantId,
+              outletId: order.outletId,
+              beforeOnHand: before,
+              delta: item.qty,
+              afterOnHand: inv.onHand,
+              reason: 'cancel_restock',
+              referenceType: 'order',
+              referenceId: order.id,
+              actorId: valid.user.id,
+              createdAt: now,
+            });
+          }
+          inv.updatedAt = now;
+        }
+      }
+      if (
+        order.paymentStatus === OrderPaymentStatus.PendingPayment ||
+        order.paymentStatus === OrderPaymentStatus.CodPending ||
+        order.paymentStatus === OrderPaymentStatus.PaymentFailed
+      ) {
+        order.paymentStatus = OrderPaymentStatus.Cancelled;
+      }
+      order.reservationExpiresAt = null;
+    }
+
+    order.fulfillmentStatus = nextStatus;
+    order.updatedAt = now;
+    db.auditLogs.unshift({
+      id: `aud-st-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: order.outletId,
+      action: 'order:update:status',
+      entityType: 'order',
+      entityId: order.id,
+      beforeSummary: prevStatus,
+      afterSummary: nextStatus,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return order;
+  }
+
+  async verifyPayment(
+    orderId: string,
+    attemptId: string,
+    outcome: SimulatedGatewayOutcome = 'success',
+  ): Promise<{ order: Order; attempt: PaymentAttempt }> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    const attempt = db.payments.find((p) => p.id === attemptId && p.orderId === orderId);
+    if (!order || !attempt) throw new Error('Order or payment attempt not found');
+
+    if (order.paymentStatus === OrderPaymentStatus.Paid) {
+      return { order, attempt };
+    }
+
+    const now = new Date().toISOString();
+    if (outcome === 'success') {
+      assertValidOrderPaymentTransition(order.paymentStatus, OrderPaymentStatus.Paid);
+      for (const item of order.items) {
+        const inv = db.inventory.find(
+          (r) => r.variantId === item.variantId && r.outletId === order.outletId,
+        );
+        if (inv) {
+          const before = inv.onHand;
+          inv.reserved = Math.max(0, inv.reserved - item.qty);
+          inv.onHand = Math.max(0, inv.onHand - item.qty);
+          inv.updatedAt = now;
+          db.stockMovements.unshift({
+            id: `mov-${order.id}-${item.variantId}`,
+            variantId: item.variantId,
+            outletId: order.outletId,
+            beforeOnHand: before,
+            delta: -item.qty,
+            afterOnHand: inv.onHand,
+            reason: 'sale',
+            referenceType: 'order',
+            referenceId: order.id,
+            actorId: order.staffId,
+            createdAt: now,
+          });
+        }
+      }
+      order.paymentStatus = OrderPaymentStatus.Paid;
+      order.fulfillmentStatus = OrderFulfillmentStatus.Confirmed;
+      order.reservationExpiresAt = null;
+      attempt.attemptStatus = PaymentAttemptStatus.Success;
+      attempt.trxId = `TRX-${Date.now()}`;
+      this.ensureInvoiceForOrder(order);
+    } else {
+      assertValidOrderPaymentTransition(order.paymentStatus, OrderPaymentStatus.PaymentFailed);
+      for (const item of order.items) {
+        const inv = db.inventory.find(
+          (r) => r.variantId === item.variantId && r.outletId === order.outletId,
+        );
+        if (inv) {
+          inv.reserved = Math.max(0, inv.reserved - item.qty);
+          inv.updatedAt = now;
+        }
+      }
+      order.paymentStatus = OrderPaymentStatus.PaymentFailed;
+      attempt.attemptStatus =
+        outcome === 'timeout'
+          ? PaymentAttemptStatus.Timeout
+          : outcome === 'user_cancelled'
+            ? PaymentAttemptStatus.Cancelled
+            : PaymentAttemptStatus.Failed;
+      attempt.failureReason = `Simulated gateway outcome: ${outcome}`;
+    }
+
+    order.updatedAt = now;
+    attempt.updatedAt = now;
+    mockDbStore.persist();
+    return { order, attempt };
+  }
+
+  async retryPayment(
+    orderId: string,
+    nextPaymentMethod?: PaymentProviderCode,
+  ): Promise<{ order: Order; attempt: PaymentAttempt | null }> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found');
+
+    const method = nextPaymentMethod ?? order.paymentMethod;
+    const customer = db.customers.find((c) => c.id === order.customerId);
+    if (
+      method === PaymentProviderCode.Cod &&
+      customer &&
+      customer.codFailedCount >= db.settings.codFailBlockThreshold
+    ) {
+      throw new Error(
+        'COD is restricted for this phone number due to prior failed deliveries. Please pay via bKash or SSLCommerz.',
+      );
+    }
+
+    const nextPayStatus =
+      method === PaymentProviderCode.Cod
+        ? OrderPaymentStatus.CodPending
+        : OrderPaymentStatus.PendingPayment;
+
+    assertValidOrderPaymentTransition(order.paymentStatus, nextPayStatus);
+
+    const engine = new InventoryReservationEngine(db.inventory);
+    const reserveRes = engine.reserve(
+      `${order.id}-retry-${Date.now()}`,
+      order.outletId,
+      order.items.map((i) => ({ variantId: i.variantId, qty: i.qty })),
+    );
+    if (!reserveRes.ok) {
+      throw new Error(reserveRes.error ?? 'Insufficient stock to retry payment');
+    }
+
+    const now = new Date().toISOString();
+    for (const item of order.items) {
+      const inv = db.inventory.find(
+        (r) => r.variantId === item.variantId && r.outletId === order.outletId,
+      );
+      if (inv) {
+        inv.reserved += item.qty;
+        inv.updatedAt = now;
+      }
+    }
+
+    order.paymentMethod = method;
+    order.paymentStatus = nextPayStatus;
+    if (method === PaymentProviderCode.Cod) {
+      order.fulfillmentStatus = OrderFulfillmentStatus.Confirmed;
+      this.ensureInvoiceForOrder(order);
+    }
+    order.reservationExpiresAt = new Date(
+      Date.now() + db.settings.reservationTtlMinutes * 60 * 1000,
+    ).toISOString();
+    order.updatedAt = now;
+
+    const existingAttempts = db.payments.filter((p) => p.orderId === order.id).length;
+    const attempt: PaymentAttempt = {
+      id: `pay-${order.id}-${existingAttempts + 1}`,
+      orderId: order.id,
+      provider: method,
+      attemptStatus:
+        method === PaymentProviderCode.Cod
+          ? PaymentAttemptStatus.Pending
+          : PaymentAttemptStatus.Initiated,
+      amountPoisha: order.grandTotalPoisha,
+      gatewayPaymentId:
+        method === PaymentProviderCode.Cod ? null : `GW-${Date.now()}-${existingAttempts + 1}`,
+      trxId: null,
+      failureReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.payments.unshift(attempt);
+    mockDbStore.persist();
+    return { order, attempt };
+  }
+
+  async trackByOrderNumber(
+    orderNumber: string,
+    phone: string,
+  ): Promise<OrderTrackingBundle | null> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    const targetNum = orderNumber.trim().toLowerCase();
+    const targetPhone = normalizeBdPhone(phone);
+    const order = db.orders.find(
+      (o) =>
+        o.orderNumber.toLowerCase() === targetNum &&
+        normalizeBdPhone(o.shippingAddress.phone) === targetPhone,
+    );
+    if (!order) return null;
+    const outlet = db.outlets.find((o) => o.id === order.outletId) ?? db.outlets[0];
+    const attempts = db.payments
+      .filter((p) => p.orderId === order.id)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    const invoice = db.invoices.find((inv) => inv.orderId === order.id) ?? null;
+    const shipment = db.shipments.find((s) => s.orderId === order.id) ?? null;
+    return { order, outlet, attempts, invoice, shipment };
+  }
+
+  async cancelCustomerOrder(
+    orderNumber: string,
+    phone: string,
+    reason = 'Customer requested cancellation',
+  ): Promise<OrderTrackingBundle> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    const targetNum = orderNumber.trim().toLowerCase();
+    const targetPhone = normalizeBdPhone(phone);
+    const order = db.orders.find(
+      (o) =>
+        o.orderNumber.toLowerCase() === targetNum &&
+        normalizeBdPhone(o.shippingAddress.phone) === targetPhone,
+    );
+    if (!order) {
+      throw new Error('Order not found for that order number and mobile number.');
+    }
+    if (!canCustomerCancelOrder(order.fulfillmentStatus)) {
+      throw new Error('This order has already been dispatched and can no longer be cancelled online.');
+    }
+
+    const prevStatus = order.fulfillmentStatus;
+    assertValidFulfillmentTransition(prevStatus, OrderFulfillmentStatus.Cancelled);
+
+    const now = new Date().toISOString();
+    for (const item of order.items) {
+      const inv = db.inventory.find(
+        (r) => r.variantId === item.variantId && r.outletId === order.outletId,
+      );
+      if (!inv) continue;
+      if (inv.reserved >= item.qty) {
+        inv.reserved = Math.max(0, inv.reserved - item.qty);
+        inv.updatedAt = now;
+      } else if (order.paymentStatus === OrderPaymentStatus.Paid) {
+        const before = inv.onHand;
+        inv.onHand += item.qty;
+        inv.updatedAt = now;
+        db.stockMovements.unshift({
+          id: `mov-cust-cancel-${order.id}-${item.variantId}-${Date.now()}`,
+          variantId: item.variantId,
+          outletId: order.outletId,
+          beforeOnHand: before,
+          delta: item.qty,
+          afterOnHand: inv.onHand,
+          reason: 'cancel_restock',
+          referenceType: 'order',
+          referenceId: order.id,
+          actorId: 'customer',
+          createdAt: now,
+        });
+      }
+    }
+
+    order.fulfillmentStatus = OrderFulfillmentStatus.Cancelled;
+    if (
+      order.paymentStatus === OrderPaymentStatus.PendingPayment ||
+      order.paymentStatus === OrderPaymentStatus.CodPending ||
+      order.paymentStatus === OrderPaymentStatus.PaymentFailed
+    ) {
+      order.paymentStatus = OrderPaymentStatus.Cancelled;
+    }
+
+    const cleanReason = reason.trim() || 'Customer requested cancellation';
+    order.deliveryNotes = order.deliveryNotes
+      ? `${order.deliveryNotes} | Cancelled by customer: ${cleanReason}`
+      : `Cancelled by customer: ${cleanReason}`;
+    order.updatedAt = now;
+
+    db.auditLogs.unshift({
+      id: `audit-cust-cancel-${Date.now()}`,
+      actorId: order.customerId ?? 'guest',
+      actorRole: Role.Customer,
+      outletId: order.outletId,
+      action: 'order:customer_cancel',
+      entityType: 'order',
+      entityId: order.id,
+      beforeSummary: prevStatus,
+      afterSummary: `${OrderFulfillmentStatus.Cancelled} (${cleanReason})`,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+
+    const outlet = db.outlets.find((o) => o.id === order.outletId) ?? db.outlets[0];
+    const attempts = db.payments
+      .filter((p) => p.orderId === order.id)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    const invoice = db.invoices.find((inv) => inv.orderId === order.id) ?? null;
+    const shipment = db.shipments.find((s) => s.orderId === order.id) ?? null;
+    return { order, outlet, attempts, invoice, shipment };
+  }
+
+  async issueRefund(
+    auth: AuthContext,
+    orderId: string,
+    amountPoisha: Poisha,
+    reason: string,
+    restock = true,
+  ): Promise<Refund> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found');
+    assertCan(valid.user, 'order:refund', { outletId: order.outletId });
+    OrderRefundSchema.parse({ amountPoisha, reason, restock });
+    if (amountPoisha > order.grandTotalPoisha) {
+      throw new Error('Refund amount cannot exceed order grand total');
+    }
+    assertRefundWithinLimit(valid.user.role, amountPoisha);
+
+    const now = new Date().toISOString();
+    const refund: Refund = {
+      id: `ref-${Date.now()}`,
+      creditNoteNumber: `CN-${Date.now().toString().slice(-6)}`,
+      orderId,
+      amountPoisha,
+      reason,
+      restockOutletId: restock ? order.outletId : null,
+      issuedBy: valid.user.id,
+      createdAt: now,
+    };
+
+    if (restock) {
+      for (const item of order.items) {
+        const inv = db.inventory.find(
+          (r) => r.variantId === item.variantId && r.outletId === order.outletId,
+        );
+        if (inv) {
+          const before = inv.onHand;
+          inv.onHand += item.qty;
+          inv.updatedAt = now;
+          db.stockMovements.unshift({
+            id: `mov-ref-${order.id}-${item.variantId}-${Date.now()}`,
+            variantId: item.variantId,
+            outletId: order.outletId,
+            beforeOnHand: before,
+            delta: item.qty,
+            afterOnHand: inv.onHand,
+            reason: 'return',
+            referenceType: 'order',
+            referenceId: refund.creditNoteNumber,
+            actorId: valid.user.id,
+            createdAt: now,
+          });
+        }
+      }
+    }
+
+    order.paymentStatus = OrderPaymentStatus.Refunded;
+    order.fulfillmentStatus = OrderFulfillmentStatus.Refunded;
+    order.updatedAt = now;
+    (db.refunds ??= []).unshift(refund);
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: order.outletId,
+      action: 'order:refund',
+      entityType: 'order',
+      entityId: orderId,
+      beforeSummary: `order=${order.orderNumber}`,
+      afterSummary: `${refund.creditNoteNumber} · ${amountPoisha} poisha · restock=${restock} · ${reason}`,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return refund;
+  }
+
+  async listShipments(auth: AuthContext, outletId?: string): Promise<Shipment[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'order:read:outlet');
+    const db = mockDbStore.getDb();
+    const scopedOrders = scopeByOutlets(valid.user, db.orders, outletId);
+    const orderIds = new Set(scopedOrders.map((o) => o.id));
+    return db.shipments.filter((s) => orderIds.has(s.orderId));
+  }
+
+  async bookCourier(
+    auth: AuthContext,
+    orderId: string,
+    courierPartner: CourierPartner,
+  ): Promise<Shipment> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Order not found');
+    assertCan(valid.user, 'courier:book', { outletId: order.outletId });
+
+    const existing = db.shipments.find((s) => s.orderId === order.id);
+    if (existing) {
+      return existing;
+    }
+
+    const now = new Date().toISOString();
+    const consignmentId = `${courierPartner.toUpperCase()}-${String(50000 + db.shipments.length + 1)}`;
+    const shipment: Shipment = {
+      id: `ship-${order.id}`,
+      orderId: order.id,
+      courierPartner,
+      consignmentId,
+      trackingStatus:
+        courierPartner === CourierPartner.SelfPickup ? 'Ready for Pickup' : 'Booked · In Transit',
+      codAmountPoisha:
+        order.paymentMethod === PaymentProviderCode.Cod &&
+        order.paymentStatus !== OrderPaymentStatus.Paid
+          ? order.grandTotalPoisha
+          : 0,
+      codReconciled:
+        order.paymentMethod !== PaymentProviderCode.Cod ||
+        order.paymentStatus === OrderPaymentStatus.Paid,
+      createdAt: now,
+    };
+
+    if (
+      order.fulfillmentStatus === OrderFulfillmentStatus.Confirmed ||
+      order.fulfillmentStatus === OrderFulfillmentStatus.Packed
+    ) {
+      order.fulfillmentStatus = OrderFulfillmentStatus.Shipped;
+      order.updatedAt = now;
+    }
+
+    db.shipments.unshift(shipment);
+    db.auditLogs.unshift({
+      id: `aud-ship-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: order.outletId,
+      action: 'courier:book',
+      entityType: 'shipment',
+      entityId: consignmentId,
+      beforeSummary: order.orderNumber,
+      afterSummary: `${courierPartner.toUpperCase()} (${consignmentId})`,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return shipment;
+  }
+
+  async reconcileCourierCod(
+    auth: AuthContext,
+    orderId: string,
+  ): Promise<{ order: Order; shipment: Shipment }> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const order = db.orders.find((o) => o.id === orderId);
+    const shipment = db.shipments.find((s) => s.orderId === orderId);
+    if (!order || !shipment) {
+      throw new Error('Shipment record not found for order');
+    }
+    assertCan(valid.user, 'payment:collect_cod', { outletId: order.outletId });
+
+    const now = new Date().toISOString();
+    const updatedOrder =
+      order.paymentStatus === OrderPaymentStatus.CodPending
+        ? await this.collectCodPayment(valid, order.id)
+        : order;
+
+    if (
+      updatedOrder.fulfillmentStatus === OrderFulfillmentStatus.Shipped ||
+      updatedOrder.fulfillmentStatus === OrderFulfillmentStatus.Packed
+    ) {
+      updatedOrder.fulfillmentStatus = OrderFulfillmentStatus.Delivered;
+      updatedOrder.updatedAt = now;
+    }
+
+    shipment.codReconciled = true;
+    shipment.trackingStatus = 'Delivered · COD Reconciled';
+
+    db.auditLogs.unshift({
+      id: `aud-rec-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: order.outletId,
+      action: 'courier:cod_reconcile',
+      entityType: 'shipment',
+      entityId: shipment.consignmentId ?? shipment.id,
+      beforeSummary: 'codReconciled=false',
+      afterSummary: `codReconciled=true · ${shipment.codAmountPoisha} poisha`,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return { order: updatedOrder, shipment };
+  }
+
+  async getInvoice(auth: AuthContext, orderId: string): Promise<Invoice | null> {
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const order = await this.getById(valid, orderId);
+    if (!order) return null;
+    return db.invoices.find((inv) => inv.orderId === orderId) ?? null;
+  }
+}
+
+export class MockInventoryRepository implements InventoryRepository {
+  async listByOutlet(auth: AuthContext, outletId?: string): Promise<InventoryItem[]> {
+    await mockDbStore.simulateNetwork(true);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    if (can(valid.user, 'inventory:read:all') && outletId === 'ALL') {
+      return [...db.inventory];
+    }
+    assertCan(valid.user, 'inventory:read:outlet');
+    return scopeByOutlets(valid.user, db.inventory, outletId);
+  }
+
+  async listMovements(auth: AuthContext, outletId?: string): Promise<StockMovement[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    if (can(valid.user, 'inventory:read:all') && outletId === 'ALL') {
+      return [...db.stockMovements];
+    }
+    assertCan(valid.user, 'inventory:read:outlet');
+    return scopeByOutlets(valid.user, db.stockMovements, outletId);
+  }
+
+  async adjust(auth: AuthContext, input: StockAdjustmentInput): Promise<InventoryItem> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'inventory:adjust', { outletId: input.outletId });
+    const db = mockDbStore.getDb();
+    const row = db.inventory.find(
+      (i) => i.variantId === input.variantId && i.outletId === input.outletId,
+    );
+    if (!row) throw new Error('Inventory record not found');
+    const before = row.onHand;
+    const next = before + input.delta;
+    if (next < row.reserved) {
+      throw new Error('Cannot adjust stock below currently reserved quantity');
+    }
+    row.onHand = next;
+    row.updatedAt = new Date().toISOString();
+    db.stockMovements.unshift({
+      id: `mov-${Date.now()}`,
+      variantId: input.variantId,
+      outletId: input.outletId,
+      beforeOnHand: before,
+      delta: input.delta,
+      afterOnHand: next,
+      reason: input.reason,
+      referenceType: 'adjustment',
+      referenceId: input.note,
+      actorId: valid.user.id,
+      createdAt: row.updatedAt,
+    });
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: input.outletId,
+      action: 'inventory:adjust',
+      entityType: 'inventory',
+      entityId: `${input.variantId}@${input.outletId}`,
+      beforeSummary: `onHand=${before}`,
+      afterSummary: `onHand=${next} (${input.reason}: ${input.note})`,
+      createdAt: row.updatedAt,
+    });
+    mockDbStore.persist();
+    return { ...row };
+  }
+
+  async listTransfers(auth: AuthContext, outletId?: string): Promise<StockTransfer[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'inventory:transfer:request');
+    const db = mockDbStore.getDb();
+    if (valid.user.role === Role.Admin) {
+      if (!outletId || outletId === 'ALL') return [...db.stockTransfers];
+      return db.stockTransfers.filter(
+        (t) => t.fromOutletId === outletId || t.toOutletId === outletId,
+      );
+    }
+    if (outletId && outletId !== 'ALL') {
+      if (!hasOutletAccess(valid.user, outletId)) {
+        throw new AuthorizationError(`Forbidden: outlet "${outletId}" is outside user scope`);
+      }
+      return db.stockTransfers.filter(
+        (t) => t.fromOutletId === outletId || t.toOutletId === outletId,
+      );
+    }
+    const allowed = new Set(valid.user.outletIds);
+    return db.stockTransfers.filter(
+      (t) => allowed.has(t.fromOutletId) || allowed.has(t.toOutletId),
+    );
+  }
+
+  async requestTransfer(
+    auth: AuthContext,
+    input: StockTransferCreateInput,
+  ): Promise<StockTransfer> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'inventory:transfer:request', { outletId: input.toOutletId });
+    const db = mockDbStore.getDb();
+    const now = new Date().toISOString();
+    const transfer: StockTransfer = {
+      id: `trf-${Date.now()}`,
+      transferNumber: `TRF-2026-${String(db.stockTransfers.length + 1).padStart(3, '0')}`,
+      fromOutletId: input.fromOutletId,
+      toOutletId: input.toOutletId,
+      status: StockTransferStatus.Requested,
+      items: input.items,
+      notes: input.notes,
+      requestedBy: valid.user.id,
+      approvedBy: null,
+      receivedBy: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.stockTransfers.unshift(transfer);
+    mockDbStore.persist();
+    return transfer;
+  }
+
+  async transitionTransfer(
+    auth: AuthContext,
+    transferId: string,
+    nextStatus: StockTransferStatus,
+  ): Promise<StockTransfer> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const trf = db.stockTransfers.find((t) => t.id === transferId);
+    if (!trf) throw new Error('Transfer not found');
+    const targetOutlet =
+      nextStatus === StockTransferStatus.Received ? trf.toOutletId : trf.fromOutletId;
+    assertCan(valid.user, 'inventory:transfer:approve', { outletId: targetOutlet });
+
+    const now = new Date().toISOString();
+    if (nextStatus === StockTransferStatus.InTransit && trf.status !== StockTransferStatus.InTransit) {
+      for (const item of trf.items) {
+        const src = db.inventory.find(
+          (i) => i.variantId === item.variantId && i.outletId === trf.fromOutletId,
+        );
+        if (!src || src.onHand - src.reserved < item.qty) {
+          throw new Error(`Insufficient stock at ${trf.fromOutletId} to dispatch transfer`);
+        }
+        const before = src.onHand;
+        src.onHand -= item.qty;
+        src.updatedAt = now;
+        db.stockMovements.unshift({
+          id: `mov-trf-out-${Date.now()}-${item.variantId}`,
+          variantId: item.variantId,
+          outletId: trf.fromOutletId,
+          beforeOnHand: before,
+          delta: -item.qty,
+          afterOnHand: src.onHand,
+          reason: 'transfer_out',
+          referenceType: 'transfer',
+          referenceId: trf.id,
+          actorId: valid.user.id,
+          createdAt: now,
+        });
+      }
+      trf.approvedBy = valid.user.id;
+    }
+
+    if (nextStatus === StockTransferStatus.Received && trf.status === StockTransferStatus.InTransit) {
+      for (const item of trf.items) {
+        const dest = db.inventory.find(
+          (i) => i.variantId === item.variantId && i.outletId === trf.toOutletId,
+        );
+        if (dest) {
+          const before = dest.onHand;
+          dest.onHand += item.qty;
+          dest.updatedAt = now;
+          db.stockMovements.unshift({
+            id: `mov-trf-in-${Date.now()}-${item.variantId}`,
+            variantId: item.variantId,
+            outletId: trf.toOutletId,
+            beforeOnHand: before,
+            delta: item.qty,
+            afterOnHand: dest.onHand,
+            reason: 'transfer_in',
+            referenceType: 'transfer',
+            referenceId: trf.id,
+            actorId: valid.user.id,
+            createdAt: now,
+          });
+        }
+      }
+      trf.receivedBy = valid.user.id;
+    }
+
+    trf.status = nextStatus;
+    trf.updatedAt = now;
+    mockDbStore.persist();
+    return trf;
+  }
+}
+
+export class MockCustomerRepository implements CustomerRepository {
+  async list(auth: AuthContext, query?: string): Promise<Customer[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'customer:read');
+    let rows = [...mockDbStore.getDb().customers];
+    if (query?.trim()) {
+      const q = query.trim().toLowerCase();
+      rows = rows.filter(
+        (c) => c.name.toLowerCase().includes(q) || c.phone.includes(q),
+      );
+    }
+    return rows;
+  }
+
+  async findByPhone(auth: AuthContext, phone: string): Promise<Customer | null> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'customer:read');
+    return mockDbStore.getDb().customers.find((c) => c.phone === phone.trim()) ?? null;
+  }
+
+  async updateProfile(
+    auth: AuthContext,
+    customerId: string,
+    rawPatch: CustomerProfileUpdateInput,
+  ): Promise<Customer> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'customer:update');
+    const patch = CustomerProfileUpdateSchema.parse(rawPatch);
+    const db = mockDbStore.getDb();
+    const customer = db.customers.find((c) => c.id === customerId);
+    if (!customer) throw new Error('Customer not found');
+    const prevTags = customer.tags.join(',');
+    customer.notes = patch.notes;
+    customer.tags = patch.tags;
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: valid.user.outletIds[0] ?? null,
+      action: 'customer:update',
+      entityType: 'customer',
+      entityId: customerId,
+      beforeSummary: `tags=[${prevTags}]`,
+      afterSummary: `tags=[${patch.tags.join(',')}]`,
+      createdAt: new Date().toISOString(),
+    });
+    mockDbStore.persist();
+    return { ...customer };
+  }
+
+  async setBlocked(
+    auth: AuthContext,
+    customerId: string,
+    isBlocked: boolean,
+    reason: string | null,
+  ): Promise<Customer> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'customer:block');
+    const db = mockDbStore.getDb();
+    const customer = db.customers.find((c) => c.id === customerId);
+    if (!customer) throw new Error('Customer not found');
+    const prev = customer.isBlocked;
+    customer.isBlocked = isBlocked;
+    customer.blockReason = reason;
+    db.auditLogs.unshift({
+      id: `aud-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: valid.user.outletIds[0] ?? null,
+      action: 'customer:block',
+      entityType: 'customer',
+      entityId: customerId,
+      beforeSummary: `isBlocked=${prev}`,
+      afterSummary: `isBlocked=${isBlocked} (${reason ?? 'none'})`,
+      createdAt: new Date().toISOString(),
+    });
+    mockDbStore.persist();
+    return { ...customer };
+  }
+}
+
+export class MockSettingsRepository implements SettingsRepository {
+  async listOutlets(): Promise<Outlet[]> {
+    await mockDbStore.simulateNetwork(false);
+    return [...mockDbStore.getDb().outlets];
+  }
+
+  async listDeliveryZones(): Promise<DeliveryZone[]> {
+    await mockDbStore.simulateNetwork(false);
+    return [...mockDbStore.getDb().deliveryZones];
+  }
+
+  async getPlatformSettings(): Promise<PlatformSettings> {
+    await mockDbStore.simulateNetwork(false);
+    return { ...mockDbStore.getDb().settings };
+  }
+
+  async updatePlatformSettings(
+    auth: AuthContext,
+    rawPatch: PlatformSettingsPatchInput,
+  ): Promise<PlatformSettings> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'settings:payments:manage');
+    const patch = PlatformSettingsPatchSchema.parse(rawPatch);
+    const db = mockDbStore.getDb();
+    const prev = `VAT=${db.settings.vatRatePercent}%, COD=${db.settings.codFailBlockThreshold}`;
+    db.settings = { ...db.settings, ...patch };
+    db.auditLogs.unshift({
+      id: `aud-set-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: null,
+      action: 'settings:update',
+      entityType: 'settings',
+      entityId: 'global',
+      beforeSummary: prev,
+      afterSummary: `VAT=${db.settings.vatRatePercent}%, COD=${db.settings.codFailBlockThreshold}`,
+      createdAt: new Date().toISOString(),
+    });
+    mockDbStore.persist();
+    return { ...db.settings };
+  }
+
+  async createOutlet(auth: AuthContext, rawInput: OutletCreateInput): Promise<Outlet> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'settings:outlets:manage');
+    const input = OutletCreateSchema.parse(rawInput);
+    const db = mockDbStore.getDb();
+    const now = new Date().toISOString();
+    const outlet: Outlet = {
+      id: `out-${input.code.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now().toString().slice(-4)}`,
+      ...input,
+      isActive: true,
+    };
+    db.outlets.push(outlet);
+    // Initialize zero-stock inventory rows for existing variants at new outlet
+    for (const v of db.variants) {
+      db.inventory.push({
+        variantId: v.id,
+        outletId: outlet.id,
+        onHand: 0,
+        reserved: 0,
+        reorderLevel: 3,
+        updatedAt: now,
+      });
+    }
+    db.auditLogs.unshift({
+      id: `aud-out-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: outlet.id,
+      action: 'settings:outlets:create',
+      entityType: 'outlet',
+      entityId: outlet.id,
+      beforeSummary: null,
+      afterSummary: `${outlet.code} · ${outlet.nameEn}`,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return { ...outlet };
+  }
+
+  async toggleOutletActive(
+    auth: AuthContext,
+    outletId: string,
+    isActive: boolean,
+  ): Promise<Outlet> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'settings:outlets:manage');
+    const db = mockDbStore.getDb();
+    const outlet = db.outlets.find((o) => o.id === outletId);
+    if (!outlet) throw new Error('Outlet not found');
+    const prev = outlet.isActive;
+    outlet.isActive = isActive;
+    db.auditLogs.unshift({
+      id: `aud-out-tog-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId,
+      action: 'settings:outlets:toggle',
+      entityType: 'outlet',
+      entityId: outletId,
+      beforeSummary: `isActive=${prev}`,
+      afterSummary: `isActive=${isActive}`,
+      createdAt: new Date().toISOString(),
+    });
+    mockDbStore.persist();
+    return { ...outlet };
+  }
+
+  async updateDeliveryZone(
+    auth: AuthContext,
+    zoneId: string,
+    patch: { feePoisha: Poisha; freeAbovePoisha: Poisha | null },
+  ): Promise<DeliveryZone> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'settings:payments:manage');
+    const db = mockDbStore.getDb();
+    const zone = db.deliveryZones.find((z) => z.id === zoneId);
+    if (!zone) throw new Error('Delivery zone not found');
+    const prevFee = zone.feePoisha;
+    zone.feePoisha = patch.feePoisha;
+    zone.freeAbovePoisha = patch.freeAbovePoisha;
+    db.auditLogs.unshift({
+      id: `aud-zone-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: null,
+      action: 'settings:delivery_zone:update',
+      entityType: 'delivery_zone',
+      entityId: zone.code,
+      beforeSummary: `fee=${prevFee}`,
+      afterSummary: `fee=${zone.feePoisha}, freeAbove=${zone.freeAbovePoisha ?? 'none'}`,
+      createdAt: new Date().toISOString(),
+    });
+    mockDbStore.persist();
+    return { ...zone };
+  }
+
+  async listStaff(auth: AuthContext): Promise<User[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'settings:users:manage');
+    return mockDbStore.getDb().users.filter((u) => u.role !== Role.Customer);
+  }
+
+  async createStaff(auth: AuthContext, rawInput: StaffUserInput): Promise<User> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'settings:users:manage');
+    const input = StaffUserSchema.parse(rawInput);
+    const db = mockDbStore.getDb();
+    if (db.users.some((u) => u.email.toLowerCase() === input.email.toLowerCase())) {
+      throw new Error('Staff email already exists');
+    }
+    const now = new Date().toISOString();
+    const user: User = {
+      id: `u-staff-${Date.now()}`,
+      email: input.email,
+      phone: input.phone,
+      name: input.name,
+      role: input.role,
+      outletIds: input.outletIds,
+      isActive: true,
+      createdAt: now,
+    };
+    db.users.push(user);
+    db.credentials.push({
+      userId: user.id,
+      email: user.email,
+      password: 'password123',
+      role: user.role,
+      label: `${user.name} (${user.role})`,
+      outletSummary: user.outletIds.join(', '),
+    });
+    db.auditLogs.unshift({
+      id: `aud-usr-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: user.outletIds[0] ?? null,
+      action: 'settings:users:create',
+      entityType: 'user',
+      entityId: user.id,
+      beforeSummary: null,
+      afterSummary: `${user.email} · role=${user.role}`,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return { ...user };
+  }
+
+  async updateStaff(
+    auth: AuthContext,
+    userId: string,
+    patch: { role?: Role; outletIds?: string[]; isActive?: boolean },
+  ): Promise<User> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'settings:users:manage');
+    const db = mockDbStore.getDb();
+    const user = db.users.find((u) => u.id === userId);
+    if (!user) throw new Error('User not found');
+    const prev = `role=${user.role}, active=${user.isActive}`;
+    if (patch.role !== undefined) user.role = patch.role;
+    if (patch.outletIds !== undefined) user.outletIds = patch.outletIds;
+    if (patch.isActive !== undefined) user.isActive = patch.isActive;
+    db.auditLogs.unshift({
+      id: `aud-usr-upd-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: user.outletIds[0] ?? null,
+      action: 'settings:users:update',
+      entityType: 'user',
+      entityId: user.id,
+      beforeSummary: prev,
+      afterSummary: `role=${user.role}, active=${user.isActive}, outlets=${user.outletIds.join(',')}`,
+      createdAt: new Date().toISOString(),
+    });
+    mockDbStore.persist();
+    return { ...user };
+  }
+
+  async listAuditLogs(auth: AuthContext): Promise<AuditLog[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'audit:read');
+    return [...mockDbStore.getDb().auditLogs];
+  }
+}

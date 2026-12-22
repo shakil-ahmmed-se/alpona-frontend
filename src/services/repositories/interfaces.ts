@@ -1,0 +1,225 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  AuditLog,
+  AuthContext,
+  Category,
+  CourierPartner,
+  Customer,
+  DeliveryZone,
+  InventoryItem,
+  Invoice,
+  Order,
+  OrderChannel,
+  OrderFulfillmentStatus,
+  Outlet,
+  PaymentAttempt,
+  PaymentProviderCode,
+  Poisha,
+  Product,
+  ProductImage,
+  Refund,
+  Role,
+  Shipment,
+  StockMovement,
+  StockTransfer,
+  StockTransferStatus,
+  User,
+  Variant,
+} from '../../shared/types/domain';
+import type {
+  CheckoutInput,
+  CustomerProfileUpdateInput,
+  OutletCreateInput,
+  PlatformSettingsPatchInput,
+  ProductCreateWithVariantsInput,
+  StaffQuickOrderInput,
+  StaffUserInput,
+  StockAdjustmentInput,
+  StockTransferCreateInput,
+} from '../../shared/schemas/domain';
+import type { SimulatedGatewayOutcome } from '../../features/payments/stateMachine';
+import type { ProductStockInfo } from '../../features/catalog/searchAndStock';
+
+export interface ProductFilterParams {
+  categorySlug?: string;
+  color?: string;
+  size?: string;
+  inStockOnly?: boolean;
+  discountedOnly?: boolean;
+  minPricePoisha?: number;
+  maxPricePoisha?: number;
+  sort?: 'newest' | 'price_asc' | 'price_desc' | 'popular';
+  query?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface ProductDetailAggregate {
+  product: Product;
+  category: Category;
+  images: ProductImage[];
+  variants: Variant[];
+  inventory: InventoryItem[];
+}
+
+export interface PlatformSettings {
+  vatRatePercent: number;
+  maxQtyPerVariantPerOrder: number;
+  codFailBlockThreshold: number;
+  reservationTtlMinutes: number;
+  mockLatencyMsMin: number;
+  mockLatencyMsMax: number;
+  failureInjectionRate: number;
+}
+
+export interface ProductListResult {
+  items: Product[];
+  total: number;
+  fuzzyMatched?: boolean;
+  stockByProduct?: Record<string, ProductStockInfo>;
+}
+
+export interface ProductRepository {
+  list(params: ProductFilterParams): Promise<ProductListResult>;
+  getBySlug(slug: string): Promise<ProductDetailAggregate | null>;
+  listCategories(): Promise<Category[]>;
+  listCatalogIndex(): Promise<{ products: Product[]; variants: Variant[] }>;
+  create(auth: AuthContext, input: Omit<Product, 'id' | 'createdAt'>): Promise<Product>;
+  createWithVariants(
+    auth: AuthContext,
+    input: ProductCreateWithVariantsInput,
+  ): Promise<ProductDetailAggregate>;
+  update(auth: AuthContext, id: string, patch: Partial<Product>): Promise<Product>;
+}
+
+export interface OrderFilterParams {
+  outletId?: string;
+  fulfillmentStatus?: OrderFulfillmentStatus;
+  channel?: OrderChannel;
+  query?: string;
+}
+
+export interface OrderTrackingBundle {
+  order: Order;
+  outlet: Outlet;
+  attempts: PaymentAttempt[];
+  invoice: Invoice | null;
+  shipment: Shipment | null;
+}
+
+export interface OrderRepository {
+  list(auth: AuthContext, filters?: OrderFilterParams): Promise<Order[]>;
+  getById(auth: AuthContext, orderId: string): Promise<Order | null>;
+  getOrderBundle(auth: AuthContext, orderId: string): Promise<OrderTrackingBundle | null>;
+  createCheckoutOrder(
+    input: CheckoutInput,
+    staffAuth?: AuthContext,
+  ): Promise<{ order: Order; initialAttempt: PaymentAttempt | null }>;
+  createStaffOrder(
+    auth: AuthContext,
+    input: StaffQuickOrderInput,
+  ): Promise<OrderTrackingBundle>;
+  collectCodPayment(auth: AuthContext, orderId: string): Promise<Order>;
+  transitionStatus(
+    auth: AuthContext,
+    orderId: string,
+    nextStatus: OrderFulfillmentStatus,
+  ): Promise<Order>;
+  verifyPayment(
+    orderId: string,
+    attemptId: string,
+    outcome?: SimulatedGatewayOutcome,
+  ): Promise<{ order: Order; attempt: PaymentAttempt }>;
+  retryPayment(
+    orderId: string,
+    nextPaymentMethod?: PaymentProviderCode,
+  ): Promise<{ order: Order; attempt: PaymentAttempt | null }>;
+  trackByOrderNumber(orderNumber: string, phone: string): Promise<OrderTrackingBundle | null>;
+  cancelCustomerOrder(
+    orderNumber: string,
+    phone: string,
+    reason?: string,
+  ): Promise<OrderTrackingBundle>;
+  issueRefund(
+    auth: AuthContext,
+    orderId: string,
+    amountPoisha: Poisha,
+    reason: string,
+    restock?: boolean,
+  ): Promise<Refund>;
+  listShipments(auth: AuthContext, outletId?: string): Promise<Shipment[]>;
+  bookCourier(
+    auth: AuthContext,
+    orderId: string,
+    courierPartner: CourierPartner,
+  ): Promise<Shipment>;
+  reconcileCourierCod(
+    auth: AuthContext,
+    orderId: string,
+  ): Promise<{ order: Order; shipment: Shipment }>;
+  getInvoice(auth: AuthContext, orderId: string): Promise<Invoice | null>;
+}
+
+export interface InventoryRepository {
+  listByOutlet(auth: AuthContext, outletId?: string): Promise<InventoryItem[]>;
+  listMovements(auth: AuthContext, outletId?: string): Promise<StockMovement[]>;
+  adjust(auth: AuthContext, input: StockAdjustmentInput): Promise<InventoryItem>;
+  listTransfers(auth: AuthContext, outletId?: string): Promise<StockTransfer[]>;
+  requestTransfer(auth: AuthContext, input: StockTransferCreateInput): Promise<StockTransfer>;
+  transitionTransfer(
+    auth: AuthContext,
+    transferId: string,
+    nextStatus: StockTransferStatus,
+  ): Promise<StockTransfer>;
+}
+
+export interface CustomerRepository {
+  list(auth: AuthContext, query?: string): Promise<Customer[]>;
+  findByPhone(auth: AuthContext, phone: string): Promise<Customer | null>;
+  updateProfile(
+    auth: AuthContext,
+    customerId: string,
+    patch: CustomerProfileUpdateInput,
+  ): Promise<Customer>;
+  setBlocked(
+    auth: AuthContext,
+    customerId: string,
+    isBlocked: boolean,
+    reason: string | null,
+  ): Promise<Customer>;
+}
+
+export interface SettingsRepository {
+  listOutlets(): Promise<Outlet[]>;
+  listDeliveryZones(): Promise<DeliveryZone[]>;
+  getPlatformSettings(): Promise<PlatformSettings>;
+  updatePlatformSettings(
+    auth: AuthContext,
+    patch: PlatformSettingsPatchInput,
+  ): Promise<PlatformSettings>;
+  createOutlet(auth: AuthContext, input: OutletCreateInput): Promise<Outlet>;
+  toggleOutletActive(auth: AuthContext, outletId: string, isActive: boolean): Promise<Outlet>;
+  updateDeliveryZone(
+    auth: AuthContext,
+    zoneId: string,
+    patch: { feePoisha: Poisha; freeAbovePoisha: Poisha | null },
+  ): Promise<DeliveryZone>;
+  listStaff(auth: AuthContext): Promise<User[]>;
+  createStaff(auth: AuthContext, input: StaffUserInput): Promise<User>;
+  updateStaff(
+    auth: AuthContext,
+    userId: string,
+    patch: { role?: Role; outletIds?: string[]; isActive?: boolean },
+  ): Promise<User>;
+  listAuditLogs(auth: AuthContext): Promise<AuditLog[]>;
+}
+
+export interface AuthRepository {
+  login(email: string, password: string): Promise<AuthContext>;
+  getSession(): Promise<AuthContext | null>;
+  logout(): Promise<void>;
+}
