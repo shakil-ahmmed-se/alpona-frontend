@@ -54,6 +54,7 @@ import type {
   ProductRepository,
   SettingsRepository,
 } from '../interfaces';
+import { UnauthorizedError } from '../../mockDb';
 import {
   buildOrderListQuery,
   buildOutletScopeQuery,
@@ -65,15 +66,36 @@ const API_BASE =
     (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
   '/api/v1';
 
+const TOKEN_STORAGE_KEY = 'alpona_auth_token';
+
+function getStoredToken(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return window.localStorage.getItem(TOKEN_STORAGE_KEY) ?? undefined;
+}
+
+function setStoredToken(token: string | null): void {
+  if (typeof window === 'undefined') return;
+  if (token) {
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } else {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
 async function requestJson<T>(path: string, init?: RequestInit, token?: string): Promise<T> {
+  const authToken = token ?? getStoredToken();
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       ...(init?.headers ?? {}),
     },
   });
+  if (res.status === 401) {
+    setStoredToken(null);
+    throw new UnauthorizedError('Session expired or unauthorized');
+  }
   if (!res.ok) {
     throw new Error(`API ${res.status}: ${await res.text()}`);
   }
@@ -81,32 +103,110 @@ async function requestJson<T>(path: string, init?: RequestInit, token?: string):
 }
 
 export class HttpAuthRepository implements AuthRepository {
-  login(email: string, password: string): Promise<AuthContext> {
-    return requestJson<AuthContext>('/auth/login', {
+  async login(email: string, password: string): Promise<AuthContext> {
+    const res = await requestJson<{ accessToken: string; user: User }>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ emailOrPhone: email, password }),
     });
+    setStoredToken(res.accessToken);
+    return {
+      user: res.user,
+      token: res.accessToken,
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    };
   }
-  getSession(): Promise<AuthContext | null> {
-    return requestJson<AuthContext | null>('/auth/me').catch(() => null);
+  async getSession(): Promise<AuthContext | null> {
+    const token = getStoredToken();
+    if (!token) return null;
+    try {
+      const user = await requestJson<User>('/auth/me', undefined, token);
+      return {
+        user,
+        token,
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      };
+    } catch {
+      setStoredToken(null);
+      return null;
+    }
   }
   async logout(): Promise<void> {
     await requestJson('/auth/logout', { method: 'POST' }).catch(() => undefined);
+    setStoredToken(null);
   }
 }
 
+function normalizeProduct(raw: any): Product {
+  return {
+    ...raw,
+    rating: typeof raw.rating === 'number' ? raw.rating : 4.8,
+    reviewCount: typeof raw.reviewCount === 'number' ? raw.reviewCount : 0,
+    discountPricePoisha:
+      raw.discountPricePoisha !== undefined
+        ? raw.discountPricePoisha
+        : (raw.salePricePoisha ?? null),
+    isPublished: raw.isPublished ?? raw.isActive ?? true,
+    tags: Array.isArray(raw.tags) ? raw.tags : [],
+    images: Array.isArray(raw.images)
+      ? raw.images
+      : raw.imageUrl
+        ? [raw.imageUrl]
+        : [],
+  };
+}
+
+function normalizeVariant(raw: any): Variant {
+  return {
+    ...raw,
+    colorName: raw.colorName ?? raw.color ?? 'Default',
+    colorHex: raw.colorHex ?? '#57534e',
+    priceOverridePoisha:
+      raw.priceOverridePoisha !== undefined
+        ? raw.priceOverridePoisha
+        : (raw.salePricePoisha ?? raw.pricePoisha ?? null),
+  };
+}
+
 export class HttpProductRepository implements ProductRepository {
-  list(params: ProductFilterParams): Promise<ProductListResult> {
-    return requestJson(`/products${buildProductListQuery(params)}`);
+  async list(params: ProductFilterParams): Promise<ProductListResult> {
+    const res = await requestJson<{
+      data?: Product[];
+      items?: Product[];
+      total?: number;
+      page?: number;
+      pageSize?: number;
+    }>(`/products${buildProductListQuery(params)}`);
+    const rawItems = res.items ?? res.data ?? [];
+    return {
+      items: rawItems.map(normalizeProduct),
+      total: res.total ?? 0,
+    };
   }
-  getBySlug(slug: string): Promise<ProductDetailAggregate | null> {
-    return requestJson(`/products/${encodeURIComponent(slug)}`);
+  async getBySlug(slug: string): Promise<ProductDetailAggregate | null> {
+    const res = await requestJson<ProductDetailAggregate>(
+      `/products/${encodeURIComponent(slug)}`,
+    );
+    if (!res || !res.product) return null;
+    return {
+      ...res,
+      product: normalizeProduct(res.product),
+      variants: Array.isArray(res.variants) ? res.variants.map(normalizeVariant) : [],
+      inventory: Array.isArray(res.inventory) ? res.inventory : [],
+      images: Array.isArray((res as any).images) ? (res as any).images : [],
+    };
   }
-  listCategories(): Promise<Category[]> {
-    return requestJson('/categories');
+  async listCategories(): Promise<Category[]> {
+    const cats = await requestJson<Category[]>('/categories');
+    return cats.map((c) => ({ ...c, parentId: c.parentId ?? null }));
   }
-  listCatalogIndex(): Promise<{ products: Product[]; variants: Variant[] }> {
-    return requestJson('/catalog/index');
+  async listCatalogIndex(): Promise<{ products: Product[]; variants: Variant[] }> {
+    const res = await requestJson<{ products?: Product[]; variants?: Variant[] }>(
+      '/catalog/index',
+    );
+    return {
+      products: Array.isArray(res.products) ? res.products.map(normalizeProduct) : [],
+      variants: Array.isArray(res.variants) ? res.variants.map(normalizeVariant) : [],
+    };
   }
   create(auth: AuthContext, input: Omit<Product, 'id' | 'createdAt'>): Promise<Product> {
     return requestJson('/products', { method: 'POST', body: JSON.stringify(input) }, auth.token);

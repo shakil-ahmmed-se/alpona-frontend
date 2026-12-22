@@ -177,6 +177,20 @@ function AppShell() {
       setCategoryMenuOpen(false);
       setMobileMenuOpen(false);
       setRoute(next);
+      if (typeof window !== 'undefined') {
+        const pathMap: Record<string, string> = {
+          shop: '/',
+          wishlist: '/wishlist',
+          checkout: '/checkout',
+          track: '/track-order',
+          auth: '/auth',
+          backoffice: '/backoffice',
+        };
+        const targetPath = pathMap[next];
+        if (targetPath && window.location.pathname !== targetPath) {
+          window.history.pushState({}, '', targetPath);
+        }
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [clearProductUrlParams],
