@@ -10,6 +10,7 @@ import type {
   OrderRepository,
   ProductRepository,
   SettingsRepository,
+  WishlistRepository,
 } from './interfaces';
 import {
   HttpAuthRepository,
@@ -18,6 +19,7 @@ import {
   HttpOrderRepository,
   HttpProductRepository,
   HttpSettingsRepository,
+  HttpWishlistRepository,
 } from './http/httpRepositories';
 import {
   MockAuthRepository,
@@ -26,6 +28,7 @@ import {
   MockOrderRepository,
   MockProductRepository,
   MockSettingsRepository,
+  MockWishlistRepository,
 } from './mock/mockRepositories';
 
 export interface RepositoryRegistry {
@@ -36,6 +39,7 @@ export interface RepositoryRegistry {
   readonly inventory: InventoryRepository;
   readonly customers: CustomerRepository;
   readonly settings: SettingsRepository;
+  readonly wishlist: WishlistRepository;
 }
 
 const rawSource =
@@ -55,6 +59,7 @@ export const repositories: RepositoryRegistry =
         inventory: new HttpInventoryRepository(),
         customers: new HttpCustomerRepository(),
         settings: new HttpSettingsRepository(),
+        wishlist: new HttpWishlistRepository(),
       }
     : {
         dataSource: 'mock',
@@ -64,4 +69,5 @@ export const repositories: RepositoryRegistry =
         inventory: new MockInventoryRepository(),
         customers: new MockCustomerRepository(),
         settings: new MockSettingsRepository(),
+        wishlist: new MockWishlistRepository(),
       };

@@ -33,6 +33,7 @@ import {
   type StockTransfer,
   type User,
   type Variant,
+  type WishlistItem,
 } from '../shared/types/domain';
 import { calculateLineTotalPoisha, calculateOrderTotals, toPoisha } from '../shared/utils/money';
 
@@ -67,6 +68,7 @@ export interface MockDatabase {
   shipments: Shipment[];
   auditLogs: AuditLog[];
   notifications: Notification[];
+  wishlists: WishlistItem[];
   settings: {
     vatRatePercent: number;
     maxQtyPerVariantPerOrder: number;
@@ -780,6 +782,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
     shipments,
     auditLogs,
     notifications,
+    wishlists: [],
     settings: {
       vatRatePercent: 7.5,
       maxQtyPerVariantPerOrder: 5,

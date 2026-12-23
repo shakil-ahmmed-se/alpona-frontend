@@ -393,3 +393,16 @@ export interface Notification {
   isRead: boolean;
   createdAt: string;
 }
+
+export interface Wishlist {
+  id: string;
+  userId: string;
+  productId: string;
+  createdAt: string;
+}
+
+export interface WishlistItem {
+  id: string;
+  productId: string;
+  createdAt: string;
+}

@@ -72,6 +72,7 @@ import {
   type StockTransfer,
   type User,
   type Variant,
+  type WishlistItem,
 } from '../../../shared/types/domain';
 import { getCategoryPreviewImage } from '../../../features/catalog/productPreview';
 import {
@@ -93,6 +94,7 @@ import type {
   ProductListResult,
   ProductRepository,
   SettingsRepository,
+  WishlistRepository,
 } from '../interfaces';
 
 const failedLoginAttempts = new Map<string, { count: number; lockedUntil: number }>();
@@ -2074,5 +2076,44 @@ export class MockSettingsRepository implements SettingsRepository {
     const valid = assertValidSession(auth);
     assertCan(valid.user, 'audit:read');
     return [...mockDbStore.getDb().auditLogs];
+  }
+}
+
+export class MockWishlistRepository implements WishlistRepository {
+  async list(auth: AuthContext): Promise<WishlistItem[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const rows = (db.wishlists ?? []).filter((w: any) => w.userId === valid.user.id);
+    return rows.map((w: any) => ({ id: w.id, productId: w.productId, createdAt: w.createdAt }));
+  }
+  async add(auth: AuthContext, productId: string): Promise<void> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    if (!db.wishlists) db.wishlists = [];
+    const exists = db.wishlists.find((w: any) => w.userId === valid.user.id && w.productId === productId);
+    if (!exists) {
+      (db.wishlists as any[]).unshift({
+        id: `wl-${Date.now()}`,
+        userId: valid.user.id,
+        productId,
+        createdAt: new Date().toISOString(),
+      });
+      mockDbStore.persist();
+    }
+  }
+  async remove(auth: AuthContext, productId: string): Promise<void> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    if (!db.wishlists) db.wishlists = [];
+    const idx = db.wishlists.findIndex(
+      (w: any) => w.userId === valid.user.id && w.productId === productId,
+    );
+    if (idx !== -1) {
+      db.wishlists.splice(idx, 1);
+      mockDbStore.persist();
+    }
   }
 }

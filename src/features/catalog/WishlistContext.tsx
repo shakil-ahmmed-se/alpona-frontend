@@ -4,6 +4,8 @@
  */
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { repositories } from '../../services/repositories';
+import { useAuth } from '../../app/authContext';
 
 const WISHLIST_KEY = 'alpona_wishlist_v1';
 const RECENT_KEY = 'alpona_recent_v1';
@@ -39,9 +41,32 @@ function loadArray(key: string): string[] {
 }
 
 export function WishlistProvider({ children }: { children: ReactNode }) {
+  const { session } = useAuth();
   const [wishlistIds, setWishlistIds] = useState<string[]>(() => loadArray(WISHLIST_KEY));
   const [recentSlugs, setRecentSlugs] = useState<string[]>(() => loadArray(RECENT_KEY));
   const [lastClearedIds, setLastClearedIds] = useState<string[] | null>(null);
+
+  // Sync wishlist from backend when running in API mode and authenticated.
+  useEffect(() => {
+    if (repositories.dataSource !== 'api' || !session) return;
+    let cancelled = false;
+    void repositories.wishlist
+      .list(session)
+      .then((rows) => {
+        if (cancelled) return;
+        const ids = rows.map((r) => r.productId);
+        setWishlistIds(ids);
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(WISHLIST_KEY, JSON.stringify(ids));
+        }
+      })
+      .catch(() => {
+        // keep localStorage fallback
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -63,14 +88,26 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
   const addToWishlist = useCallback((productId: string) => {
     setLastClearedIds(null);
     setWishlistIds((prev) => (prev.includes(productId) ? prev : [productId, ...prev]));
-  }, []);
+    if (repositories.dataSource === 'api' && session) {
+      void repositories.wishlist.add(session, productId).catch(() => undefined);
+    }
+  }, [session]);
 
   const toggleWishlist = useCallback((productId: string) => {
     setLastClearedIds(null);
-    setWishlistIds((prev) =>
-      prev.includes(productId) ? prev.filter((id) => id !== productId) : [productId, ...prev],
-    );
-  }, []);
+    setWishlistIds((prev) => {
+      const next = prev.includes(productId) ? prev.filter((id) => id !== productId) : [productId, ...prev];
+      return next;
+    });
+    if (repositories.dataSource === 'api' && session) {
+      const isCurrentlyIn = wishlistIds.includes(productId);
+      if (isCurrentlyIn) {
+        void repositories.wishlist.remove(session, productId).catch(() => undefined);
+      } else {
+        void repositories.wishlist.add(session, productId).catch(() => undefined);
+      }
+    }
+  }, [session, wishlistIds]);
 
   const clearWishlist = useCallback(() => {
     setWishlistIds((prev) => {

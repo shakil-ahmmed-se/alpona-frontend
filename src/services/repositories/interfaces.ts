@@ -29,6 +29,7 @@ import type {
   StockTransferStatus,
   User,
   Variant,
+  WishlistItem,
 } from '../../shared/types/domain';
 import type {
   CheckoutInput,
@@ -222,4 +223,10 @@ export interface AuthRepository {
   login(email: string, password: string): Promise<AuthContext>;
   getSession(): Promise<AuthContext | null>;
   logout(): Promise<void>;
+}
+
+export interface WishlistRepository {
+  list(auth: AuthContext): Promise<WishlistItem[]>;
+  add(auth: AuthContext, productId: string): Promise<void>;
+  remove(auth: AuthContext, productId: string): Promise<void>;
 }
