@@ -3,18 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { SimulatedGatewayOutcome } from '../../../features/payments/stateMachine';
-import type {
-  CheckoutInput,
-  CustomerProfileUpdateInput,
-  OutletCreateInput,
-  PlatformSettingsPatchInput,
-  ProductCreateWithVariantsInput,
-  StaffQuickOrderInput,
-  StaffUserInput,
-  StockAdjustmentInput,
-  StockTransferCreateInput,
-} from '../../../shared/schemas/domain';
 import {
   DeliveryMethod,
   OrderChannel,
@@ -63,6 +51,18 @@ import type {
   SettingsRepository,
   WishlistRepository,
 } from '../interfaces';
+import type {
+  CheckoutInput,
+  CustomerProfileUpdateInput,
+  OutletCreateInput,
+  PlatformSettingsPatchInput,
+  ProductCreateWithVariantsInput,
+  StaffQuickOrderInput,
+  StaffUserInput,
+  StockAdjustmentInput,
+  StockTransferCreateInput,
+} from '../../../shared/schemas/domain';
+import type { SimulatedGatewayOutcome } from '../../../features/payments/stateMachine';
 import {
   buildOrderListQuery,
   buildOutletScopeQuery,
@@ -75,15 +75,8 @@ const API_BASE =
     (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
   '/api/v1';
 
-const TOKEN_REFRESH_MS = 60_000;
-
-function loadStoredToken(): string | null {
-  const session = mockDbStore.loadSession();
-  return session?.token ?? null;
-}
-
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = loadStoredToken();
+  const token = mockDbStore.loadSession()?.token;
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
@@ -105,7 +98,7 @@ function buildAuthContext(accessToken: string, user: unknown): AuthContext {
   return {
     user: user as any,
     token: accessToken,
-    expiresAt: new Date(Date.now() + TOKEN_REFRESH_MS).toISOString(),
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
   };
 }
 
@@ -179,9 +172,9 @@ function mapBackendOrder(order: any): Order {
       streetLine: order.shippingAddress?.streetAddress ?? '',
     },
     deliveryNotes: '',
-    paymentMethod: PAYMENT_METHOD_MAP[order.paymentMethod] ?? 'cod',
-    paymentStatus: PAYMENT_STATUS_MAP[order.paymentStatus] ?? 'PENDING_PAYMENT',
-    fulfillmentStatus: FULFILLMENT_STATUS_MAP[order.status] ?? 'pending',
+    paymentMethod: PAYMENT_METHOD_MAP[order.paymentMethod] ?? PaymentProviderCode.Cod,
+    paymentStatus: PAYMENT_STATUS_MAP[order.paymentStatus] ?? OrderPaymentStatus.PendingPayment,
+    fulfillmentStatus: FULFILLMENT_STATUS_MAP[order.status] ?? OrderFulfillmentStatus.Pending,
     subtotalPoisha: order.subtotalPoisha,
     discountPoisha: order.discountPoisha,
     vatPoisha: order.vatPoisha,
@@ -199,7 +192,7 @@ function mapBackendPaymentAttempt(attempt: any): PaymentAttempt {
   return {
     id: attempt.id,
     orderId: attempt.orderId,
-    provider: PAYMENT_METHOD_MAP[attempt.method] ?? 'cod',
+    provider: PAYMENT_METHOD_MAP[attempt.method] ?? PaymentProviderCode.Cod,
     attemptStatus:
       attempt.status === 'PAID'
         ? PaymentAttemptStatus.Success
@@ -438,16 +431,12 @@ export class HttpOrderRepository implements OrderRepository {
     input: CheckoutInput,
     staffAuth?: AuthContext,
   ): Promise<{ order: Order; initialAttempt: PaymentAttempt | null }> {
-    const token = staffAuth?.token ?? loadStoredToken();
     const backendBody = {
       outletId: input.outletId,
       items: input.items.map((i) => ({ sku: i.variantSku, quantity: i.qty })),
       paymentMethod:
         PAYMENT_METHOD_MAP[input.paymentMethod] ??
-        Object.entries(PAYMENT_METHOD_MAP).find(
-          ([, v]) => v === input.paymentMethod,
-        )?.[0] ??
-        'COD',
+        PaymentProviderCode.Cod,
       couponCode: input.couponCode ?? undefined,
       deliveryZoneId: input.deliveryZoneId ?? undefined,
       shippingAddress: {

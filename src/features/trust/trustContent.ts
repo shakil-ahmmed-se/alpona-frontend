@@ -34,8 +34,8 @@ export interface FaqItem {
 }
 
 export const SUPPORT_CHANNELS = {
-  whatsappDisplay: '+880 1711-000101',
-  whatsappDigits: '8801711000101',
+  whatsappDisplay: '+880 1994636030',
+  whatsappDigits: '8801994636030',
   email: 'care@alpona.bd',
   facebookHandle: '@alpona.dhaka',
   hoursEn: 'Daily, 10:00 AM – 9:30 PM (BST)',
