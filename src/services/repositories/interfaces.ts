@@ -87,6 +87,7 @@ export interface ProductListResult {
 export interface ProductRepository {
   list(params: ProductFilterParams): Promise<ProductListResult>;
   getBySlug(slug: string): Promise<ProductDetailAggregate | null>;
+  getBatch(ids: string[]): Promise<ProductDetailAggregate[]>;
   listCategories(): Promise<Category[]>;
   listCatalogIndex(): Promise<{ products: Product[]; variants: Variant[] }>;
   create(auth: AuthContext, input: Omit<Product, 'id' | 'createdAt'>): Promise<Product>;
@@ -229,4 +230,36 @@ export interface WishlistRepository {
   list(auth: AuthContext): Promise<WishlistItem[]>;
   add(auth: AuthContext, productId: string): Promise<void>;
   remove(auth: AuthContext, productId: string): Promise<void>;
+}
+
+export interface CartValidateInput {
+  outletId: string;
+  items: { sku: string; quantity: number }[];
+  couponCode?: string | null;
+  deliveryZoneId?: string | null;
+}
+
+export interface CartValidateResult {
+  outletId: string;
+  items: {
+    productId: string;
+    variantId: string;
+    sku: string;
+    productNameEn: string;
+    color: string;
+    size: string;
+    quantity: number;
+    unitPricePoisha: number;
+    lineTotalPoisha: number;
+  }[];
+  subtotalPoisha: number;
+  discountPoisha: number;
+  vatPoisha: number;
+  deliveryFeePoisha: number;
+  grandTotalPoisha: number;
+  couponCode: string | null;
+}
+
+export interface CartRepository {
+  validate(input: CartValidateInput): Promise<CartValidateResult>;
 }

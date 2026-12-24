@@ -71,10 +71,11 @@ export function WishlistView({
     let cancelled = false;
     setLoading(true);
     void Promise.all([
-      repositories.products.list({ page: 1, pageSize: 60 }),
+      repositories.products.list({ page: 1, pageSize: 100 }),
       repositories.settings.listOutlets(),
+      repositories.products.listCategories(),
     ])
-      .then(async ([res, outletRows]) => {
+      .then(async ([res, outletRows, categories]) => {
         if (cancelled) return;
         setOutlets(outletRows);
         const set = new Set(wishlistIds);
@@ -83,13 +84,30 @@ export function WishlistView({
           .map((id) => savedProducts.find((p) => p.id === id))
           .filter((p): p is NonNullable<typeof p> => Boolean(p));
 
-        const detailResults = await Promise.all(
-          orderedProducts.map((p) => repositories.products.getBySlug(p.slug)),
+        const categoryMap = new Map(categories.map((c) => [c.id, c]));
+        const aggregates: ProductDetailAggregate[] = orderedProducts.map((p) => {
+          const category =
+            categoryMap.get(p.categoryId) ?? {
+              id: p.categoryId,
+              parentId: null,
+              slug: p.categoryId,
+              nameEn: p.nameEn,
+              nameBn: p.nameBn,
+              sortOrder: 0,
+            };
+          return {
+            product: p,
+            category,
+            images: [],
+            variants: [],
+            inventory: [],
+          };
+        });
+        const detailResults = await repositories.products.getBatch(
+          orderedProducts.map((p) => p.id),
         );
         if (cancelled) return;
-        setAggregates(
-          detailResults.filter((d): d is ProductDetailAggregate => d !== null),
-        );
+        setAggregates(detailResults);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

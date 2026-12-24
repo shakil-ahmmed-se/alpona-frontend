@@ -16,6 +16,8 @@ import { mockDbStore } from '../../services/mockDb';
 import type { CartItem } from '../../shared/types/domain';
 import { validateAndPriceCart, type CartValidationResult } from './cartMath';
 
+import { repositories } from '../../services/repositories';
+
 const CART_STORAGE_KEY = 'alpona_cart_v1';
 
 interface StoredCartState {
@@ -88,12 +90,39 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [drawerOpen, setDrawerOpenState] = useState(false);
   const [lastRemoved, setLastRemoved] = useState<RemovedCartSnapshot | null>(null);
   const [validationTick, setValidationTick] = useState(0);
+  const [apiValidation, setApiValidation] = useState<any>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(state));
     }
   }, [state]);
+
+  // In API mode, fetch authoritative totals from backend
+  useEffect(() => {
+    if (repositories.dataSource !== 'api') return;
+    if (state.items.length === 0) {
+      setApiValidation(null);
+      return;
+    }
+    let cancelled = false;
+    void repositories.cart
+      .validate({
+        outletId: state.pickupOutletId || 'out-dhn',
+        items: state.items.map((i) => ({ sku: i.variantSku, quantity: i.qty })),
+        couponCode: state.couponCode,
+        deliveryZoneId: state.deliveryZoneId,
+      })
+      .then((res) => {
+        if (!cancelled) setApiValidation(res);
+      })
+      .catch(() => {
+        if (!cancelled) setApiValidation(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [state, validationTick]);
 
   const revalidate = useCallback(() => {
     setValidationTick((n) => n + 1);
@@ -262,8 +291,28 @@ export function CartProvider({ children }: { children: ReactNode }) {
       };
     }
 
+    if (repositories.dataSource === 'api' && apiValidation) {
+      const apiLines = res.lines.map((line: any) => ({
+        ...line,
+        issue: 'ok' as const,
+        unitPricePoisha: apiValidation.items.find((i: any) => i.sku === line.variantSku)?.unitPricePoisha ?? line.unitPricePoisha,
+        lineTotalPoisha: apiValidation.items.find((i: any) => i.sku === line.variantSku)?.lineTotalPoisha ?? line.lineTotalPoisha,
+      }));
+      return {
+        ...res,
+        lines: apiLines,
+        hasIssues: false,
+        subtotalPoisha: apiValidation.subtotalPoisha,
+        discountPoisha: apiValidation.discountPoisha,
+        vatPoisha: apiValidation.vatPoisha,
+        deliveryFeePoisha: apiValidation.deliveryFeePoisha,
+        grandTotalPoisha: apiValidation.grandTotalPoisha,
+        couponError: null,
+      };
+    }
+
     return res;
-  }, [state, validationTick]);
+  }, [state, validationTick, apiValidation]);
 
   const totalUnits = useMemo(
     () => state.items.reduce((sum, item) => sum + item.qty, 0),

@@ -38,6 +38,9 @@ import type {
 } from '../../../shared/types/domain';
 import type {
   AuthRepository,
+  CartRepository,
+  CartValidateInput,
+  CartValidateResult,
   CustomerRepository,
   InventoryRepository,
   OrderFilterParams,
@@ -75,6 +78,35 @@ const API_BASE =
     (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
   '/api/v1';
 
+const apiCache = new Map<string, { value: unknown; expiresAt: number }>();
+
+function getCached<T>(key: string): T | null {
+  const entry = apiCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    apiCache.delete(key);
+    return null;
+  }
+  return entry.value as T;
+}
+
+function setCached<T>(key: string, value: T, ttlMs = 5 * 60 * 1000): T {
+  apiCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+  return value;
+}
+
+export function invalidateApiCache(prefix?: string): void {
+  if (!prefix) {
+    apiCache.clear();
+    return;
+  }
+  for (const key of apiCache.keys()) {
+    if (key.startsWith(prefix)) {
+      apiCache.delete(key);
+    }
+  }
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const token = mockDbStore.loadSession()?.token;
   const res = await fetch(`${API_BASE}${path}`, {
@@ -85,6 +117,9 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  if (res.status === 401 && token) {
+    mockDbStore.saveSession(null);
+  }
   if (!res.ok) {
     throw new Error(`API ${res.status}: ${await res.text()}`);
   }
@@ -334,40 +369,121 @@ export class HttpProductRepository implements ProductRepository {
     }>(`/products${buildProductListQuery(params)}`);
     const categories = await requestJson<Category[]>('/categories');
     const categoryMap = new Map(categories.map((c) => [c.id, c]));
+    const stockByProduct: Record<string, any> = {};
+    for (const p of raw.data) {
+      const available = (p.variants ?? []).reduce(
+        (s: number, v: any) => s + (v.availableStock ?? 0),
+        0,
+      );
+      stockByProduct[p.id] = { totalAvailable: available };
+    }
     return {
       items: raw.data.map((p) => mapBackendProduct(p, categoryMap)),
       total: raw.total,
+      stockByProduct,
     };
   }
 
-  async getBySlug(slug: string): Promise<ProductDetailAggregate | null> {
-    const [raw, categories] = await Promise.all([
-      requestJson<any>(`/products/${encodeURIComponent(slug)}`),
-      requestJson<Category[]>('/categories'),
-    ]);
-    if (!raw) return null;
-    const categoryMap = new Map(categories.map((c) => [c.id, c]));
-    const product = mapBackendProduct(raw, categoryMap);
-    const category =
-      categoryMap.get(product.categoryId) ?? {
-        id: product.categoryId,
-        parentId: null,
-        slug: product.categoryId,
-        nameEn: product.nameEn,
-        nameBn: product.nameBn,
-        sortOrder: 0,
+  async getBySlug(slug: string, signal?: AbortSignal): Promise<ProductDetailAggregate | null> {
+    if (!slug || slug === 'undefined') return null;
+    try {
+      const [raw, categories] = await Promise.all([
+        requestJson<any>(`/products/${encodeURIComponent(slug)}`, { signal }),
+        this.listCategories(),
+      ]);
+      if (!raw) return null;
+      const rawProduct = raw.product ?? raw;
+      const categoryMap = new Map(categories.map((c) => [c.id, c]));
+      const product = mapBackendProduct(rawProduct, categoryMap);
+      const category =
+        categoryMap.get(product.categoryId) ?? {
+          id: product.categoryId,
+          parentId: null,
+          slug: product.categoryId,
+          nameEn: product.nameEn,
+          nameBn: product.nameBn,
+          sortOrder: 0,
+        };
+      return {
+        product,
+        category,
+        images: mapBackendImages(product.id, rawProduct.images ?? raw.images),
+        variants: (raw.variants ?? []).map(mapBackendVariant),
+        inventory: (raw.variants ?? []).map((v: any) => ({
+        variantId: v.id,
+        outletId: 'out-dhanmondi',
+        onHand: v.availableStock ?? 0,
+        reserved: 0,
+        reorderLevel: 3,
+        updatedAt: new Date().toISOString(),
+      })),
       };
-    return {
-      product,
-      category,
-      images: mapBackendImages(product.id, raw.images),
-      variants: (raw.variants ?? []).map(mapBackendVariant),
-      inventory: [],
-    };
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('API 404:')) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async getRelated(slug: string, limit = 3, signal?: AbortSignal): Promise<Product[]> {
+    if (!slug || slug === 'undefined') return [];
+    const [rawItems, categories] = await Promise.all([
+      requestJson<any[]>(`/products/${encodeURIComponent(slug)}/related?limit=${limit}`, { signal }),
+      this.listCategories(),
+    ]);
+    const categoryMap = new Map(categories.map((c) => [c.id, c]));
+    return (rawItems ?? []).map((p) => mapBackendProduct(p, categoryMap));
   }
 
   async listCategories(): Promise<Category[]> {
-    return requestJson<Category[]>('/categories');
+    const cached = getCached<Category[]>('categories');
+    if (cached) return cached;
+    const data = await requestJson<any[]>('/categories');
+    const mapped = data.map((c) => ({
+      id: c.id,
+      parentId: c.parentId ?? null,
+      slug: c.slug,
+      nameEn: c.nameEn,
+      nameBn: c.nameBn,
+      sortOrder: c.sortOrder ?? 0,
+    }));
+    return setCached('categories', mapped);
+  }
+
+  async getBatch(ids: string[]): Promise<ProductDetailAggregate[]> {
+    if (ids.length === 0) return [];
+    const raw = await requestJson<any[]>(
+      `/products/batch?ids=${encodeURIComponent(ids.join(','))}`,
+    );
+    const categories = await this.listCategories();
+    const categoryMap = new Map(categories.map((c) => [c.id, c]));
+    return raw.map((r) => {
+      const product = mapBackendProduct(r, categoryMap);
+      const category =
+        categoryMap.get(product.categoryId) ?? {
+          id: product.categoryId,
+          parentId: null,
+          slug: product.categoryId,
+          nameEn: product.nameEn,
+          nameBn: product.nameBn,
+          sortOrder: 0,
+        };
+    return {
+      product,
+      category,
+      images: mapBackendImages(product.id, r.images),
+      variants: (r.variants ?? []).map(mapBackendVariant),
+      inventory: (r.variants ?? []).map((v: any) => ({
+        variantId: v.id,
+        outletId: 'out-dhanmondi',
+        onHand: v.availableStock ?? 0,
+        reserved: 0,
+        reorderLevel: 3,
+        updatedAt: new Date().toISOString(),
+      })),
+    };
+    });
   }
 
   async listCatalogIndex(): Promise<{ products: Product[]; variants: Variant[] }> {
@@ -376,9 +492,22 @@ export class HttpProductRepository implements ProductRepository {
       outlets: Outlet[];
       colors: string[];
       sizes: string[];
+      products?: any[];
+      variants?: any[];
     }>('/catalog/index');
-    const products: Product[] = [];
-    const variants: Variant[] = [];
+    const categoryMap = new Map((raw.categories ?? []).map((c: any) => [c.id, c]));
+    // normalize categories
+    const cats = (raw.categories ?? []).map((c: any) => ({
+      id: c.id,
+      parentId: c.parentId ?? null,
+      slug: c.slug,
+      nameEn: c.nameEn,
+      nameBn: c.nameBn,
+      sortOrder: c.sortOrder ?? 0,
+    }));
+    const catMap = new Map(cats.map((c) => [c.id, c]));
+    const products = (raw.products ?? []).map((p: any) => mapBackendProduct(p, catMap));
+    const variants = (raw.variants ?? []).map(mapBackendVariant);
     return { products, variants };
   }
 
@@ -652,10 +781,14 @@ export class HttpCustomerRepository implements CustomerRepository {
 
 export class HttpSettingsRepository implements SettingsRepository {
   async listOutlets(): Promise<Outlet[]> {
-    return requestJson<Outlet[]>('/outlets');
+    const cached = getCached<Outlet[]>('outlets');
+    if (cached) return cached;
+    return setCached('outlets', await requestJson<Outlet[]>('/outlets'));
   }
   async listDeliveryZones(): Promise<DeliveryZone[]> {
-    return requestJson<DeliveryZone[]>('/delivery-zones');
+    const cached = getCached<DeliveryZone[]>('deliveryZones');
+    if (cached) return cached;
+    return setCached('deliveryZones', await requestJson<DeliveryZone[]>('/delivery-zones'));
   }
   async getPlatformSettings(): Promise<PlatformSettings> {
     return requestJson('/settings');
@@ -670,23 +803,29 @@ export class HttpSettingsRepository implements SettingsRepository {
     });
   }
   async createOutlet(auth: AuthContext, input: OutletCreateInput): Promise<Outlet> {
-    return requestJson('/outlets', { method: 'POST', body: JSON.stringify(input) });
+    const created = await requestJson<Outlet>('/outlets', { method: 'POST', body: JSON.stringify(input) });
+    invalidateApiCache('outlets');
+    return created;
   }
   async toggleOutletActive(auth: AuthContext, outletId: string, isActive: boolean): Promise<Outlet> {
-    return requestJson(`/outlets/${outletId}`, {
+    const updated = await requestJson<Outlet>(`/outlets/${outletId}`, {
       method: 'PATCH',
       body: JSON.stringify({ isActive }),
     });
+    invalidateApiCache('outlets');
+    return updated;
   }
   async updateDeliveryZone(
     auth: AuthContext,
     zoneId: string,
     patch: { feePoisha: Poisha; freeAbovePoisha: Poisha | null },
   ): Promise<DeliveryZone> {
-    return requestJson(
+    const updated = await requestJson<DeliveryZone>(
       `/delivery-zones/${zoneId}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     );
+    invalidateApiCache('deliveryZones');
+    return updated;
   }
   async listStaff(auth: AuthContext): Promise<User[]> {
     return requestJson<User[]>('/staff');
@@ -706,6 +845,15 @@ export class HttpSettingsRepository implements SettingsRepository {
   }
   async listAuditLogs(auth: AuthContext): Promise<AuditLog[]> {
     return requestJson<AuditLog[]>('/audit-logs');
+  }
+}
+
+export class HttpCartRepository implements CartRepository {
+  async validate(input: CartValidateInput): Promise<CartValidateResult> {
+    return requestJson<CartValidateResult>('/cart/validate', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   }
 }
 

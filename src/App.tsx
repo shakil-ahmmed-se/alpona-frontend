@@ -235,6 +235,7 @@ function AppShell() {
   );
 
   const openProduct = useCallback((slug: string) => {
+    if (!slug) return;
     setProductSlug(slug);
     setVariantColor(null);
     setVariantSize(null);
@@ -243,9 +244,9 @@ function AppShell() {
     setRoute('product');
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
-      url.pathname = '/';
+      url.pathname = `/products/${encodeURIComponent(slug)}`;
       url.searchParams.delete('page');
-      url.searchParams.set('product', slug);
+      url.searchParams.delete('product');
       url.searchParams.delete('color');
       url.searchParams.delete('size');
       window.history.pushState({}, '', url.toString());
@@ -255,9 +256,10 @@ function AppShell() {
 
   const syncProductQuery = useCallback(
     (slug: string, color: string | null, size: string | null) => {
-      if (typeof window === 'undefined') return;
+      if (typeof window === 'undefined' || !slug) return;
       const url = new URL(window.location.href);
-      url.searchParams.set('product', slug);
+      url.pathname = `/products/${encodeURIComponent(slug)}`;
+      url.searchParams.delete('product');
       if (color) {
         url.searchParams.set('color', color);
       } else {

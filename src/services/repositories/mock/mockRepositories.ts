@@ -83,6 +83,9 @@ import { calculateLineTotalPoisha, calculateOrderTotals } from '../../../shared/
 import { assertValidSession, mockDbStore } from '../../mockDb';
 import type {
   AuthRepository,
+  CartRepository,
+  CartValidateInput,
+  CartValidateResult,
   CustomerRepository,
   InventoryRepository,
   OrderFilterParams,
@@ -259,6 +262,22 @@ export class MockProductRepository implements ProductRepository {
     const variantIds = new Set(variants.map((v) => v.id));
     const inventory = db.inventory.filter((inv) => variantIds.has(inv.variantId));
     return { product, category, images, variants, inventory };
+  }
+
+  async getBatch(ids: string[]): Promise<ProductDetailAggregate[]> {
+    await mockDbStore.simulateNetwork(true);
+    const db = mockDbStore.getDb();
+    const products = db.products.filter((p) => ids.includes(p.id));
+    return products.map((product) => {
+      const category = db.categories.find((c) => c.id === product.categoryId)!;
+      const images = db.productImages
+        .filter((img) => img.productId === product.id)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      const variants = db.variants.filter((v) => v.productId === product.id);
+      const variantIds = new Set(variants.map((v) => v.id));
+      const inventory = db.inventory.filter((inv) => variantIds.has(inv.variantId));
+      return { product, category, images, variants, inventory };
+    });
   }
 
   async listCategories(): Promise<Category[]> {
@@ -2115,5 +2134,62 @@ export class MockWishlistRepository implements WishlistRepository {
       db.wishlists.splice(idx, 1);
       mockDbStore.persist();
     }
+  }
+}
+
+export class MockCartRepository implements CartRepository {
+  async validate(input: CartValidateInput): Promise<CartValidateResult> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    let subtotalPoisha = 0;
+    const items = input.items.map((line) => {
+      const variant = db.variants.find((v) => v.sku === line.sku);
+      const product = variant ? db.products.find((p) => p.id === variant.productId) : null;
+      const price = variant?.priceOverridePoisha ?? product?.discountPricePoisha ?? product?.basePricePoisha ?? 0;
+      const lineTotal = price * line.quantity;
+      subtotalPoisha += lineTotal;
+      return {
+        productId: product?.id ?? '',
+        variantId: variant?.id ?? '',
+        sku: line.sku,
+        productNameEn: product?.nameEn ?? line.sku,
+        color: variant?.colorName ?? '',
+        size: variant?.size ?? '',
+        quantity: line.quantity,
+        unitPricePoisha: price,
+        lineTotalPoisha: lineTotal,
+      };
+    });
+    const coupon = input.couponCode
+      ? db.coupons.find((c) => c.code.toUpperCase() === input.couponCode?.toUpperCase())
+      : null;
+    let discountPoisha = 0;
+    if (coupon) {
+      discountPoisha =
+        coupon.discountType === 'percent'
+          ? Math.round((subtotalPoisha * coupon.discountValue) / 100)
+          : coupon.discountValue;
+      discountPoisha = Math.min(discountPoisha, subtotalPoisha);
+    }
+    const taxable = subtotalPoisha - discountPoisha;
+    const vatPoisha = Math.round((taxable * db.settings.vatRatePercent) / 100);
+    const zone = input.deliveryZoneId
+      ? db.deliveryZones.find((z) => z.id === input.deliveryZoneId)
+      : db.deliveryZones[0];
+    const deliveryFeePoisha =
+      zone && zone.freeAbovePoisha !== null && taxable >= zone.freeAbovePoisha
+        ? 0
+        : zone?.feePoisha ?? 0;
+    const grandTotalPoisha = taxable + vatPoisha + deliveryFeePoisha;
+    return {
+      outletId: input.outletId,
+      items,
+      subtotalPoisha,
+      discountPoisha,
+      vatPoisha,
+      deliveryFeePoisha,
+      grandTotalPoisha,
+      couponCode: coupon?.code ?? null,
+    };
   }
 }

@@ -71,7 +71,27 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
   const pageParam = params.get('page');
   const normalizedPath = pathname.replace(/\/+$/, '') || '/';
 
-  if (productSlug) {
+  if (normalizedPath.startsWith('/products/')) {
+    const pathSlug = decodeURIComponent(normalizedPath.slice('/products/'.length));
+    if (pathSlug && pathSlug !== 'undefined') {
+      return {
+        route: 'product',
+        productSlug: pathSlug,
+        color: params.get('color'),
+        size: params.get('size'),
+        supportPage: null,
+      };
+    }
+    return {
+      route: 'not-found',
+      productSlug: null,
+      color: null,
+      size: null,
+      supportPage: null,
+    };
+  }
+
+  if (productSlug && productSlug !== 'undefined') {
     return {
       route: 'product',
       productSlug,

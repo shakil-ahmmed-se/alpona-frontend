@@ -248,6 +248,31 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
 
     setSubmitting(true);
     try {
+      const apiBase =
+        (typeof import.meta !== 'undefined' &&
+          (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
+        '/api/v1';
+      const validateRes = await fetch(`${apiBase}/cart/validate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: parsed.data.items,
+          deliveryZoneId: parsed.data.deliveryZoneId,
+          outletId: parsed.data.outletId,
+          couponCode: parsed.data.couponCode,
+        }),
+      }).catch(() => null);
+      if (validateRes?.ok) {
+        const validation = (await validateRes.json()) as {
+          valid?: boolean;
+          errors?: string[];
+        };
+        if (validation.valid === false && validation.errors?.length) {
+          setSubmitError(validation.errors[0]);
+          return;
+        }
+      }
+
       const res = await repositories.orders.createCheckoutOrder(
         parsed.data,
         session ?? undefined,

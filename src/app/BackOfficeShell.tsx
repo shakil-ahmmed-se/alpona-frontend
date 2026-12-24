@@ -152,21 +152,22 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
         staffRows,
         auditRows,
       ] = await Promise.all([
-        repositories.settings.listOutlets(),
-        repositories.orders.list(session, { outletId: activeOutletId }),
-        repositories.orders.listShipments(session, activeOutletId),
-        repositories.inventory.listByOutlet(session, activeOutletId),
-        repositories.inventory.listMovements(session, activeOutletId),
-        canTransfers
+        repositories.settings.listOutlets().catch(() => []),
+        repositories.orders.list(session, { outletId: activeOutletId }).catch(() => []),
+        repositories.orders.listShipments(session, activeOutletId).catch(() => []),
+        repositories.inventory.listByOutlet(session, activeOutletId).catch(() => []),
+        repositories.inventory.listMovements(session, activeOutletId).catch(() => []),
+        (canTransfers
           ? repositories.inventory.listTransfers(session, activeOutletId)
-          : Promise.resolve([]),
-        repositories.products.listCatalogIndex(),
-        repositories.products.listCategories(),
-        repositories.settings.listDeliveryZones(),
-        repositories.settings.getPlatformSettings(),
-        canCustomers ? repositories.customers.list(session) : Promise.resolve([]),
-        canUsersManage ? repositories.settings.listStaff(session) : Promise.resolve([]),
-        canAudit ? repositories.settings.listAuditLogs(session) : Promise.resolve([]),
+          : Promise.resolve([])
+        ).catch(() => []),
+        repositories.products.listCatalogIndex().catch(() => ({ products: [], variants: [] })),
+        repositories.products.listCategories().catch(() => []),
+        repositories.settings.listDeliveryZones().catch(() => []),
+        repositories.settings.getPlatformSettings().catch(() => ({} as any)),
+        (canCustomers ? repositories.customers.list(session) : Promise.resolve([])).catch(() => []),
+        (canUsersManage ? repositories.settings.listStaff(session) : Promise.resolve([])).catch(() => []),
+        (canAudit ? repositories.settings.listAuditLogs(session) : Promise.resolve([])).catch(() => []),
       ]);
       setOutlets(outletRows);
       setOrders(orderRows);

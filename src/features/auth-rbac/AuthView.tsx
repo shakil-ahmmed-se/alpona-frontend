@@ -9,6 +9,7 @@ import { useAuth } from '../../app/authContext';
 import { useI18n } from '../../app/i18n';
 import { mockDbStore } from '../../services/mockDb';
 import { Role } from '../../shared/types/domain';
+import { repositories } from '../../services/repositories';
 import { normalizeBdPhone } from '../checkout/checkoutHelpers';
 import {
   DEMO_CUSTOMER_EMAIL,
@@ -38,10 +39,20 @@ function GoogleGlyph() {
   );
 }
 
+const BACKEND_DEMO_CREDENTIALS = [
+  { userId: 'usr-admin', email: 'admin@alpona.com', password: 'Admin@1234', role: Role.Admin, label: 'Admin (All Outlets)', outletSummary: 'Dhanmondi · Gulshan · Chattogram' },
+  { userId: 'usr-manager', email: 'manager@alpona.com', password: 'Manager@1234', role: Role.Manager, label: 'Dhanmondi Manager', outletSummary: 'Dhanmondi Only' },
+  { userId: 'usr-sales', email: 'sales@alpona.com', password: 'Sales@1234', role: Role.Sales, label: 'Sales Associate', outletSummary: 'Dhanmondi Only' },
+  { userId: 'usr-customer', email: 'rahim@example.com', password: 'Customer@1234', role: Role.Customer, label: 'Customer Account', outletSummary: 'Own Orders Only' },
+];
+
 export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
   const { session, login, logout } = useAuth();
   const { dict } = useI18n();
-  const credentials = mockDbStore.getDb().credentials;
+  const credentials =
+    repositories.dataSource === 'api'
+      ? BACKEND_DEMO_CREDENTIALS
+      : mockDbStore.getDb().credentials;
 
   const [tab, setTab] = useState<AuthMethodTab>('otp');
   const [phoneInput, setPhoneInput] = useState('');

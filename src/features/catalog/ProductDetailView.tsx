@@ -93,17 +93,21 @@ export function ProductDetailView({
   const [copiedLink, setCopiedLink] = useState(false);
   const [activeInfoTab, setActiveInfoTab] = useState<ProductInfoTab>('reviews');
 
-  const loadProduct = useCallback(async () => {
+  const loadProduct = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [agg, outletList, zoneList, categoryList, catalogList] = await Promise.all([
+      const productRepo = repositories.products as typeof repositories.products & {
+        getRelated?: (slug: string, limit?: number, signal?: AbortSignal) => Promise<Product[]>;
+      };
+      const [agg, outletList, zoneList, categoryList, related] = await Promise.all([
         repositories.products.getBySlug(slug),
         repositories.settings.listOutlets(),
         repositories.settings.listDeliveryZones(),
         repositories.products.listCategories(),
-        repositories.products.list({ page: 1, pageSize: 50 }),
+        productRepo.getRelated ? productRepo.getRelated(slug, 3, signal) : Promise.resolve([]),
       ]);
+      if (signal?.aborted) return;
       setDetail(agg);
       setOutlets(outletList);
       setDeliveryZones(zoneList);
@@ -128,21 +132,22 @@ export function ProductDetailView({
         setQty(1);
         setActiveInfoTab('reviews');
         onSyncQuery(agg.product.slug, validColor, validSize);
-
-        const related = catalogList.items
-          .filter((p) => p.categoryId === agg.product.categoryId && p.id !== agg.product.id)
-          .slice(0, 3);
         setRelatedProducts(related);
       }
     } catch (err) {
+      if (signal?.aborted) return;
       setLoadError(err instanceof Error ? err.message : dict.storefront.loadErrorBody);
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   }, [slug, initialColor, initialSize, onSyncQuery, dict.storefront.loadErrorBody]);
 
   useEffect(() => {
-    void loadProduct();
+    const controller = new AbortController();
+    void loadProduct(controller.signal);
+    return () => controller.abort();
   }, [loadProduct]);
 
   useEffect(() => {

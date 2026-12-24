@@ -139,6 +139,7 @@ export function can(
     return false;
   }
   const granted = ROLE_PERMISSIONS[user.role];
+  if (!granted) return false;
   if (!granted.includes(permission)) {
     return false;
   }
