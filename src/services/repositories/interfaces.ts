@@ -253,6 +253,7 @@ export interface CouponCreateInput {
 
 export interface AuthRepository {
   login(email: string, password: string): Promise<AuthContext>;
+  register(name: string, email: string, password: string, phone?: string): Promise<AuthContext>;
   /** URL that begins the server-side Google OAuth flow, or null in mock mode. */
   getGoogleLoginUrl(): string | null;
   /** Exchanges the one-time code from the Google callback for a session. */

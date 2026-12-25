@@ -146,6 +146,36 @@ export class MockAuthRepository implements AuthRepository {
     return session;
   }
 
+  async register(name: string, email: string, password: string, phone?: string): Promise<AuthContext> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    const normalized = email.trim().toLowerCase();
+    if (db.credentials.find((c) => c.email.toLowerCase() === normalized)) {
+      throw new Error('auth.emailTaken');
+    }
+    const userId = `u-${Date.now()}`;
+    const user = {
+      id: userId,
+      email,
+      phone: phone || '',
+      name: name || email.split('@')[0],
+      role: Role.Customer,
+      outletIds: [],
+      isActive: true,
+      createdAt: new Date().toISOString(),
+    };
+    db.users.push(user as any);
+    db.credentials.push({ userId, email, password, role: Role.Customer, label: 'Customer', outletSummary: 'Own Orders' } as any);
+    const session: AuthContext = {
+      user: user as any,
+      token: `mock-jwt-${userId}-${Date.now()}`,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    };
+    this.currentSession = session;
+    mockDbStore.saveSession(session);
+    return session;
+  }
+
   getGoogleLoginUrl(): string | null {
     return null;
   }

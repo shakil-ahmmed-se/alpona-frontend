@@ -822,6 +822,15 @@ export class HttpAuthRepository implements AuthRepository {
     return auth;
   }
 
+  async register(name: string, email: string, password: string, phone?: string): Promise<AuthContext> {
+    const result = await requestJson<{ accessToken: string; user: unknown }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ name, email, password, phone }),
+    });
+    const auth = buildAuthContext(result.accessToken, result.user as any);
+    mockDbStore.saveSession(auth);
+    return auth;
+  }
   async getSession(): Promise<AuthContext | null> {
     const stored = mockDbStore.loadSession();
     if (!stored) return null;
