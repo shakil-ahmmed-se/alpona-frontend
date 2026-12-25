@@ -55,6 +55,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
       : mockDbStore.getDb().credentials;
 
   const [tab, setTab] = useState<AuthMethodTab>('otp');
+  const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
   const [phoneInput, setPhoneInput] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
@@ -68,6 +69,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -143,6 +145,20 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
       } else {
         setErrorMsg(dict.auth.invalidCredentials);
       }
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRegister(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      const next = await repositories.auth.register(name, email, password);
+      onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Registration failed');
     } finally {
       setSubmitting(false);
     }
@@ -440,7 +456,24 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
               </form>
             )
           ) : (
-            <form onSubmit={handleEmailSubmit} className="space-y-4">
+            <form onSubmit={authMode === 'register' ? handleRegister : handleEmailSubmit} className="space-y-4">
+              {authMode === 'register' && (
+                <div>
+                  <label htmlFor="auth-name" className="block text-xs font-medium text-stone-600 mb-1.5">
+                    Name
+                  </label>
+                  <input
+                    id="auth-name"
+                    type="text"
+                    required
+                    autoComplete="name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Your name"
+                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                  />
+                </div>
+              )}
               <div>
                 <label htmlFor="auth-email" className="block text-xs font-medium text-stone-600 mb-1.5">
                   {dict.auth.email}
@@ -480,11 +513,22 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
               )}
 
               <button
+                type="button"
+                onClick={() => {
+                  setAuthMode(authMode === 'register' ? 'signin' : 'register');
+                  setErrorMsg(null);
+                }}
+                className="w-full text-xs text-teal-700 hover:text-teal-800 font-medium underline underline-offset-2 cursor-pointer"
+              >
+                {authMode === 'register' ? 'Already have an account? Sign in' : "Don't have an account? Create one"}
+              </button>
+
+              <button
                 type="submit"
                 disabled={submitting}
                 className="w-full px-4 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
               >
-                {submitting ? '...' : dict.auth.submit}
+                {submitting ? '...' : authMode === 'register' ? 'Create Account' : dict.auth.submit}
               </button>
             </form>
           )}
