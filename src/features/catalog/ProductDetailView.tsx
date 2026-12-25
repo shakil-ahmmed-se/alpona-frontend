@@ -158,6 +158,35 @@ export function ProductDetailView({
 
   useEffect(() => {
     if (!detail || typeof document === 'undefined') return;
+    const ld = {
+      '@context': 'https://schema.org',
+      '@type': 'Product',
+      name: detail.product.nameEn,
+      description: detail.product.descriptionEn,
+      image: detail.images.map((i) => i.url),
+      sku: detail.variants[0]?.sku,
+      offers: {
+        '@type': 'Offer',
+        priceCurrency: 'BDT',
+        price: (detail.product.discountPricePoisha ?? detail.product.basePricePoisha) / 100,
+        availability:
+          detail.inventory.some((i) => i.onHand - i.reserved > 0)
+            ? 'https://schema.org/InStock'
+            : 'https://schema.org/OutOfStock',
+      },
+    };
+    const script = document.createElement('script');
+    script.type = 'application/ld+json';
+    script.id = 'product-ld-json';
+    script.textContent = JSON.stringify(ld);
+    document.head.appendChild(script);
+    return () => {
+      document.getElementById('product-ld-json')?.remove();
+    };
+  }, [detail]);
+
+  useEffect(() => {
+    if (!detail || typeof document === 'undefined') return;
     const prevTitle = document.title;
     const pName = locale === 'bn' ? detail.product.nameBn : detail.product.nameEn;
     document.title = `${pName} — ${dict.brand.name}`;
