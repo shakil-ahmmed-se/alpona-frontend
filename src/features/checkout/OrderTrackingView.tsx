@@ -70,7 +70,10 @@ export function OrderTrackingView({
   const { session } = useAuth();
   const { addManyItems } = useCart();
 
-  const sampleSeedOrder = mockDbStore.getDb().orders[0];
+  // The "load sample" shortcut only makes sense with the mock dataset; API
+  // orders are seeded through SQL and do not share the mock IDs.
+  const sampleSeedOrder =
+    repositories.dataSource === 'mock' ? mockDbStore.getDb().orders[0] : undefined;
   const [orderNumberInput, setOrderNumberInput] = useState(initialOrderNumber ?? '');
   const [phoneInput, setPhoneInput] = useState(initialPhone ?? '');
   const [bundle, setBundle] = useState<OrderTrackingBundle | null>(null);
@@ -235,9 +238,9 @@ export function OrderTrackingView({
           </div>
         </div>
 
-        {sampleSeedOrder && (
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-stone-500">
-            <span>{dict.checkout.phoneHint}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-stone-500">
+          <span>{dict.checkout.phoneHint}</span>
+          {sampleSeedOrder && (
             <button
               type="button"
               onClick={() => {
@@ -252,8 +255,8 @@ export function OrderTrackingView({
             >
               {dict.tracking.loadSample} ({sampleSeedOrder.orderNumber})
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </form>
 
       {searched && !loading && !bundle && (

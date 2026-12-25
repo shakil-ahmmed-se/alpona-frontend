@@ -15,7 +15,6 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../../app/i18n';
-import { mockDbStore } from '../../services/mockDb';
 import { repositories } from '../../services/repositories';
 import type { ProductDetailAggregate } from '../../services/repositories/interfaces';
 import type { Outlet } from '../../shared/types/domain';
@@ -55,6 +54,8 @@ export function WishlistView({
     totalUnits,
     deliveryZoneId,
     pickupOutletId,
+    deliveryZones,
+    isPickup,
     addItem,
     addManyItems,
     setDeliveryZoneId,
@@ -117,11 +118,12 @@ export function WishlistView({
     };
   }, [wishlistIds]);
 
-  const db = mockDbStore.getDb();
-  const deliveryZones = db.deliveryZones;
   const activeZone = deliveryZones.find((z) => z.id === deliveryZoneId) ?? deliveryZones[0];
-  const isPickup = activeZone?.code === 'OUTLET_PICKUP';
-  const outletScope = isPickup ? pickupOutletId : undefined;
+  const outletScope = isPickup
+    ? outlets.some((o) => o.id === pickupOutletId)
+      ? pickupOutletId
+      : outlets[0]?.id
+    : undefined;
 
   const summaries = useMemo(
     () =>

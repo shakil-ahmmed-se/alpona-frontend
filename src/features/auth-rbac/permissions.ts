@@ -39,6 +39,9 @@ export const PERMISSIONS = [
   'settings:users:manage',
   'settings:payments:manage',
   'audit:read',
+  // Marketing module extensions (kept in sync with backend auth.types.ts).
+  'coupons:write',
+  'reviews:moderate',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -92,6 +95,8 @@ export const ROLE_PERMISSIONS: Record<Role, ReadonlyArray<Permission>> = {
     'report:view:sales_own',
     'report:view:outlet',
     'courier:book',
+    'coupons:write',
+    'reviews:moderate',
   ],
   [Role.Admin]: [...PERMISSIONS],
 };

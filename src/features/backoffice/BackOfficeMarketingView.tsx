@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, MessageSquare, Plus, Tag, Trash2 } from 'lucide-react';
+import { useAuth } from '../../app/authContext';
 import { useI18n } from '../../app/i18n';
-import { mockDbStore } from '../../services/mockDb';
+import { repositories } from '../../services/repositories';
 import type { Coupon, Product } from '../../shared/types/domain';
 import { toPoisha } from '../../shared/utils/money';
 import {
@@ -23,7 +24,8 @@ interface BackOfficeMarketingViewProps {
 
 export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewProps) {
   const { locale, formatPrice, formatCount } = useI18n();
-  const [coupons, setCoupons] = useState<Coupon[]>(() => [...mockDbStore.getDb().coupons]);
+  const { session, handleApiError } = useAuth();
+  const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [reviews, setReviews] = useState<ProductReviewEntry[]>(() => loadAllUserReviews());
 
   const [newCode, setNewCode] = useState('');
@@ -32,6 +34,7 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
   const [minCartBdtStr, setMinCartBdtStr] = useState('1500');
   const [expiryDate, setExpiryDate] = useState('2027-12-31');
   const [couponError, setCouponError] = useState<string | null>(null);
+  const [couponBusy, setCouponBusy] = useState(false);
 
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -40,17 +43,58 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
     products.map((p) => [p.id, locale === 'bn' ? p.nameBn : p.nameEn]),
   );
 
-  function handleToggleCoupon(couponId: string) {
-    const db = mockDbStore.getDb();
-    const target = db.coupons.find((c) => c.id === couponId);
-    if (!target) return;
-    target.isActive = !target.isActive;
-    mockDbStore.persist();
-    setCoupons([...db.coupons]);
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    void repositories.settings
+      .listCoupons(session)
+      .then((rows) => {
+        if (!cancelled) setCoupons(rows);
+      })
+      .catch((err) => {
+        if (!cancelled) setCouponError(handleApiError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session, handleApiError]);
+
+  async function handleToggleCoupon(coupon: Coupon) {
+    if (!session) return;
+    setCouponError(null);
+    setCouponBusy(true);
+    try {
+      const updated = await repositories.settings.setCouponActive(
+        session,
+        coupon.id,
+        !coupon.isActive,
+      );
+      setCoupons((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    } catch (err) {
+      setCouponError(handleApiError(err));
+    } finally {
+      setCouponBusy(false);
+    }
   }
 
-  function handleCreateCoupon(e: FormEvent) {
+  async function handleDeleteCoupon(coupon: Coupon) {
+    if (!session) return;
+    setCouponError(null);
+    setCouponBusy(true);
+    try {
+      await repositories.settings.deleteCoupon(session, coupon.id);
+      setCoupons((prev) => prev.filter((c) => c.id !== coupon.id));
+      setSavedNotice(`Coupon ${coupon.code} deleted.`);
+    } catch (err) {
+      setCouponError(handleApiError(err));
+    } finally {
+      setCouponBusy(false);
+    }
+  }
+
+  async function handleCreateCoupon(e: FormEvent) {
     e.preventDefault();
+    if (!session) return;
     setCouponError(null);
     setSavedNotice(null);
 
@@ -74,31 +118,30 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
       setCouponError('Minimum cart amount cannot be negative.');
       return;
     }
-
-    const db = mockDbStore.getDb();
-    if (db.coupons.some((c) => c.code === code)) {
-      setCouponError(`Coupon "${code}" already exists.`);
+    if (!expiryDate || Number.isNaN(new Date(`${expiryDate}T23:59:59.000Z`).getTime())) {
+      setCouponError('Choose a valid expiry date.');
       return;
     }
 
-    const nextCoupon: Coupon = {
-      id: `cpn-${Date.now()}`,
-      code,
-      discountType,
-      discountValue: discountType === 'percent' ? Math.round(numericVal) : toPoisha(numericVal),
-      minCartPoisha: toPoisha(minCartBdt),
-      categoryId: null,
-      maxUses: 500,
-      usedCount: 0,
-      expiresAt: `${expiryDate}T23:59:59.000Z`,
-      isActive: true,
-    };
-
-    db.coupons.unshift(nextCoupon);
-    mockDbStore.persist();
-    setCoupons([...db.coupons]);
-    setNewCode('');
-    setSavedNotice(`Coupon ${code} created and active in storefront cart.`);
+    setCouponBusy(true);
+    try {
+      const created = await repositories.settings.createCoupon(session, {
+        code,
+        discountType,
+        discountValue: discountType === 'percent' ? Math.round(numericVal) : toPoisha(numericVal),
+        minCartPoisha: toPoisha(minCartBdt),
+        expiresAt: `${expiryDate}T23:59:59.000Z`,
+      });
+      setCoupons((prev) => [created, ...prev]);
+      setNewCode('');
+      setSavedNotice(`Coupon ${created.code} created and active in storefront cart.`);
+    } catch (err) {
+      setCouponError(
+        err instanceof Error ? err.message.replace(/^API \d+:\s*/, '') : handleApiError(err),
+      );
+    } finally {
+      setCouponBusy(false);
+    }
   }
 
   function handleSaveReply(reviewId: string) {
@@ -221,7 +264,8 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
             </div>
             <button
               type="submit"
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer whitespace-nowrap"
+              disabled={couponBusy}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               Add
@@ -269,13 +313,25 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
                     </span>
                   </td>
                   <td className="py-2.5 px-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleCoupon(c.id)}
-                      className="px-2.5 py-1 text-[11px] font-medium text-stone-700 bg-white border border-stone-300 hover:border-stone-400 rounded-md cursor-pointer"
-                    >
-                      {c.isActive ? 'Pause' : 'Activate'}
-                    </button>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={couponBusy}
+                        onClick={() => void handleToggleCoupon(c)}
+                        className="px-2.5 py-1 text-[11px] font-medium text-stone-700 bg-white border border-stone-300 hover:border-stone-400 disabled:opacity-50 rounded-md cursor-pointer"
+                      >
+                        {c.isActive ? 'Pause' : 'Activate'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={couponBusy}
+                        onClick={() => void handleDeleteCoupon(c)}
+                        aria-label={`Delete coupon ${c.code}`}
+                        className="p-1 text-rose-700 bg-white border border-stone-300 hover:border-rose-300 disabled:opacity-50 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

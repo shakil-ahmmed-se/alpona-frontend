@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Info, Mail, ShieldCheck, Smartphone } from 'lucide-react';
 import { useAuth } from '../../app/authContext';
 import { useI18n } from '../../app/i18n';
@@ -47,7 +47,7 @@ const BACKEND_DEMO_CREDENTIALS = [
 ];
 
 export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
-  const { session, login, logout } = useAuth();
+  const { session, login, loginWithGoogleCode, logout } = useAuth();
   const { dict } = useI18n();
   const credentials =
     repositories.dataSource === 'api'
@@ -62,11 +62,64 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
   const [otpMessage, setOtpMessage] = useState<string | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [googleNoticeOpen, setGoogleNoticeOpen] = useState(false);
+  const [googleError, setGoogleError] = useState<string | null>(null);
+  const [googleCompleting, setGoogleCompleting] = useState(false);
+  const googleHandledRef = useRef(false);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Completes the server-side Google OAuth redirect: the backend sends the
+  // browser back to /auth?google_code=<one-time code> (or google_error=<reason>).
+  useEffect(() => {
+    if (googleHandledRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('google_code');
+    const errorCode = params.get('google_error');
+    if (!code && !errorCode) return;
+    googleHandledRef.current = true;
+
+    params.delete('google_code');
+    params.delete('google_error');
+    const remaining = params.toString();
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`,
+    );
+
+    if (errorCode) {
+      const message =
+        errorCode === 'access_denied'
+          ? dict.auth.googleCancelled
+          : errorCode === 'not_configured'
+            ? dict.auth.googleNotConfigured
+            : errorCode === 'staff_not_allowed'
+              ? dict.auth.googleStaffNotAllowed
+              : errorCode === 'email_not_verified'
+                ? dict.auth.googleEmailNotVerified
+                : dict.auth.googleFailed;
+      setGoogleError(message);
+      setGoogleCompleting(false);
+      return;
+    }
+    if (!code) return;
+
+    setGoogleCompleting(true);
+    setGoogleError(null);
+    loginWithGoogleCode(code)
+      .then((next) => {
+        onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
+      })
+      .catch(() => {
+        setGoogleError(dict.auth.googleFailed);
+      })
+      .finally(() => {
+        setGoogleCompleting(false);
+      });
+  }, [dict, loginWithGoogleCode, onSuccessNavigate]);
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -142,6 +195,18 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
     setOtpMessage(null);
     setOtpCode('');
     setResendSeconds(30);
+  }
+
+  function handleGoogleClick() {
+    setGoogleError(null);
+    const url = repositories.auth.getGoogleLoginUrl();
+    if (!url) {
+      setGoogleNoticeOpen(true);
+      return;
+    }
+    setGoogleNoticeOpen(false);
+    setGoogleCompleting(true);
+    window.location.assign(url);
   }
 
   async function handleQuickSignIn(demoEmail: string, demoPassword: string) {
@@ -427,12 +492,24 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
           <div className="pt-4 border-t border-stone-200 space-y-3">
             <button
               type="button"
-              onClick={() => setGoogleNoticeOpen((v) => !v)}
-              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-medium text-stone-800 bg-white border border-stone-300 hover:bg-stone-50 rounded-lg transition-colors cursor-pointer"
+              disabled={googleCompleting}
+              onClick={handleGoogleClick}
+              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-medium text-stone-800 bg-white border border-stone-300 hover:bg-stone-50 disabled:opacity-60 disabled:cursor-default rounded-lg transition-colors cursor-pointer"
             >
               <GoogleGlyph />
-              <span>{dict.auth.googleButton}</span>
+              <span>
+                {googleCompleting ? dict.auth.googleCompleting : dict.auth.googleButton}
+              </span>
             </button>
+
+            {googleError && (
+              <p
+                role="alert"
+                className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3"
+              >
+                {googleError}
+              </p>
+            )}
 
             {googleNoticeOpen && (
               <div

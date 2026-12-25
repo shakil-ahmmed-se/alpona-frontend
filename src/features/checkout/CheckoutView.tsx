@@ -20,11 +20,13 @@ import { BD_DIVISIONS } from '../../mocks/data/bdLocations';
 import { mockDbStore } from '../../services/mockDb';
 import { repositories } from '../../services/repositories';
 import { CheckoutInputSchema } from '../../shared/schemas/domain';
+import type { OrderTrackingBundle } from '../../services/repositories/interfaces';
 import {
   DeliveryMethod,
   OrderChannel,
   PaymentProviderCode,
   Role,
+  type CustomerAddress,
   type Order,
   type Outlet,
   type PaymentAttempt,
@@ -67,30 +69,53 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
     deliveryZoneId,
     pickupOutletId,
     validation,
+    outlets,
     applyCoupon,
     setDeliveryZoneId,
     setPickupOutletId,
     clearCart,
   } = useCart();
 
-  const db = mockDbStore.getDb();
-  const outlets = db.outlets;
-
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>(
     deliveryZoneId === 'zone-pickup' ? DeliveryMethod.OutletPickup : DeliveryMethod.HomeDelivery,
   );
-  const [selectedOutletId, setSelectedOutletId] = useState<string>(pickupOutletId || 'out-dhn');
+  const [selectedOutletId, setSelectedOutletId] = useState<string>(
+    pickupOutletId || outlets[0]?.id || '',
+  );
   const [paymentChannel, setPaymentChannel] = useState<PaymentChannelId>('bkash');
   const selectedChannelOption = getPaymentChannelOption(paymentChannel);
   const paymentMethod: PaymentProviderCode = selectedChannelOption.providerCode;
 
+  // Keep the selected outlet valid once the live outlet list arrives.
+  useEffect(() => {
+    if (outlets.length === 0) return;
+    if (!selectedOutletId || !outlets.some((o) => o.id === selectedOutletId)) {
+      setSelectedOutletId(
+        outlets.find((o) => o.id === pickupOutletId)?.id ?? outlets[0].id,
+      );
+    }
+  }, [outlets, selectedOutletId, pickupOutletId]);
+
   const defaultCustomer = useMemo(() => {
     if (!session || session.user.role !== Role.Customer) return null;
+    // In API mode only the session user is available here; saved addresses
+    // come from the mock store in mock mode.
+    if (repositories.dataSource === 'api') {
+      return {
+        user: session.user,
+        cust: null,
+        addr: null as CustomerAddress | null,
+        savedAddresses: [] as CustomerAddress[],
+      };
+    }
+    const db = mockDbStore.getDb();
     const cust = db.customers.find((c) => c.userId === session.user.id);
-    const savedAddresses = cust ? db.addresses.filter((a) => a.customerId === cust.id) : [];
+    const savedAddresses = cust
+      ? db.addresses.filter((a) => a.customerId === cust.id)
+      : [];
     const addr = savedAddresses[0] ?? null;
     return { user: session.user, cust, addr, savedAddresses };
-  }, [session, db.customers, db.addresses]);
+  }, [session]);
 
   const [recipientName, setRecipientName] = useState(defaultCustomer?.user.name ?? '');
   const [phone, setPhone] = useState(defaultCustomer?.user.phone ?? '');
@@ -118,6 +143,7 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
     attempt: PaymentAttempt | null;
   } | null>(null);
   const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
+  const [confirmedBundle, setConfirmedBundle] = useState<OrderTrackingBundle | null>(null);
 
   const currentDivObj = useMemo(
     () => BD_DIVISIONS.find((d) => d.name === division) ?? BD_DIVISIONS[0],
@@ -185,8 +211,12 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
     setFieldErrors({});
     setSubmitError(null);
 
-    const activeOutlet: Outlet =
+    const activeOutlet: Outlet | undefined =
       outlets.find((o) => o.id === selectedOutletId) ?? outlets[0];
+    if (!activeOutlet) {
+      setSubmitError('Store outlets are still loading. Please try again in a moment.');
+      return;
+    }
     const normalizedPhone = normalizeBdPhone(phone);
     if (normalizedPhone !== phone) {
       setPhone(normalizedPhone);
@@ -213,7 +243,7 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
 
     const payload = {
       idempotencyKey: idempotencyKeyRef.current,
-      outletId: selectedOutletId,
+      outletId: activeOutlet.id,
       channel: OrderChannel.Web,
       deliveryMethod,
       deliveryZoneId:
@@ -248,29 +278,24 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
 
     setSubmitting(true);
     try {
-      const apiBase =
-        (typeof import.meta !== 'undefined' &&
-          (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
-        '/api/v1';
-      const validateRes = await fetch(`${apiBase}/cart/validate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          items: parsed.data.items,
-          deliveryZoneId: parsed.data.deliveryZoneId,
-          outletId: parsed.data.outletId,
-          couponCode: parsed.data.couponCode,
-        }),
-      }).catch(() => null);
-      if (validateRes?.ok) {
-        const validation = (await validateRes.json()) as {
-          valid?: boolean;
-          errors?: string[];
-        };
-        if (validation.valid === false && validation.errors?.length) {
-          setSubmitError(validation.errors[0]);
-          return;
-        }
+      const isApi = repositories.dataSource === 'api';
+      // Pre-validate pricing, stock, and coupon against the authoritative
+      // cart endpoint so users see a clear error before the order is created.
+      const cartCheck = await repositories.cart.validate({
+        outletId: parsed.data.outletId,
+        items: parsed.data.items.map((item) => ({
+          sku: item.variantSku,
+          quantity: item.qty,
+        })),
+        couponCode: parsed.data.couponCode ?? null,
+        deliveryZoneId:
+          isApi && parsed.data.deliveryZoneId === 'zone-pickup'
+            ? undefined
+            : parsed.data.deliveryZoneId,
+      });
+      if (!cartCheck || cartCheck.grandTotalPoisha <= 0) {
+        setSubmitError('Your bag could not be priced. Please review the items and try again.');
+        return;
       }
 
       const res = await repositories.orders.createCheckoutOrder(
@@ -289,22 +314,61 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
         setGatewayState({ order: res.order, attempt: res.initialAttempt });
       }
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Checkout failed.');
+      setSubmitError(
+        err instanceof Error
+          ? err.message.replace(/^API \d+:\s*/, '')
+          : 'Checkout failed.',
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
+  const confirmedOrderId = confirmedOrder?.order.id ?? null;
+  const confirmedOrderNumber = confirmedOrder?.order.orderNumber ?? null;
+  const confirmedOrderPhone = confirmedOrder?.order.shippingAddress.phone ?? null;
+
+  useEffect(() => {
+    if (!confirmedOrderId || !confirmedOrderNumber || !confirmedOrderPhone) {
+      setConfirmedBundle(null);
+      return;
+    }
+    let cancelled = false;
+    const load = session
+      ? repositories.orders.getOrderBundle(session, confirmedOrderId)
+      : repositories.orders.trackByOrderNumber(confirmedOrderNumber, confirmedOrderPhone);
+    void load
+      .then((bundle) => {
+        if (!cancelled && bundle) setConfirmedBundle(bundle);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [confirmedOrderId, confirmedOrderNumber, confirmedOrderPhone, session]);
+
   if (confirmedOrder) {
-    const currentDb = mockDbStore.getDb();
-    const outlet =
-      currentDb.outlets.find((o) => o.id === confirmedOrder.order.outletId) ??
-      currentDb.outlets[0];
-    const invoice =
-      currentDb.invoices.find((inv) => inv.orderId === confirmedOrder.order.id) ?? null;
-    const attempts = currentDb.payments.filter(
-      (p) => p.orderId === confirmedOrder.order.id,
-    );
+    const orderOutletId = confirmedOrder.order.outletId;
+    const outlet: Outlet =
+      confirmedBundle?.outlet ??
+      outlets.find((o) => o.id === orderOutletId) ??
+      outlets[0] ?? {
+        id: orderOutletId,
+        code: orderOutletId,
+        invoicePrefix: orderOutletId,
+        nameEn: orderOutletId,
+        nameBn: orderOutletId,
+        division: '',
+        district: '',
+        address: '',
+        phone: '',
+        hours: '',
+        isActive: true,
+      };
+    const invoice = confirmedBundle?.invoice ?? null;
+    const attempts =
+      confirmedBundle?.attempts ??
+      (confirmedOrder.attempt ? [confirmedOrder.attempt] : []);
 
     return (
       <div className="max-w-2xl mx-auto space-y-6">

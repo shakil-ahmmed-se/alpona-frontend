@@ -57,7 +57,9 @@ import {
   type AuditLog,
   type AuthContext,
   type Category,
+  type Coupon,
   type Customer,
+  type CustomerAddress,
   type DeliveryZone,
   type InventoryItem,
   type Invoice,
@@ -86,6 +88,8 @@ import type {
   CartRepository,
   CartValidateInput,
   CartValidateResult,
+  CouponCreateInput,
+  CustomerAddressInput,
   CustomerRepository,
   InventoryRepository,
   OrderFilterParams,
@@ -140,6 +144,14 @@ export class MockAuthRepository implements AuthRepository {
     this.currentSession = session;
     mockDbStore.saveSession(session);
     return session;
+  }
+
+  getGoogleLoginUrl(): string | null {
+    return null;
+  }
+
+  async loginWithGoogleCode(_code: string): Promise<AuthContext> {
+    throw new Error('auth.googleUnavailable');
   }
 
   async getSession(): Promise<AuthContext | null> {
@@ -1863,6 +1875,59 @@ export class MockCustomerRepository implements CustomerRepository {
     mockDbStore.persist();
     return { ...customer };
   }
+
+  async listAddresses(auth: AuthContext): Promise<CustomerAddress[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const customer = db.customers.find((c) => c.userId === valid.user.id);
+    if (!customer) return [];
+    return db.addresses
+      .filter((a) => a.customerId === customer.id)
+      .map((a) => ({ ...a }));
+  }
+
+  async createAddress(
+    auth: AuthContext,
+    input: CustomerAddressInput,
+  ): Promise<CustomerAddress> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const customer = db.customers.find((c) => c.userId === valid.user.id);
+    if (!customer) throw new Error('Customer profile not found');
+    if (!input.streetLine?.trim()) throw new Error('Street address is required');
+    const next: CustomerAddress = {
+      id: `addr-${Date.now()}`,
+      customerId: customer.id,
+      label: input.label?.trim() || 'Home',
+      division: input.division,
+      district: input.district,
+      upazila: input.upazila,
+      streetLine: input.streetLine.trim(),
+      isDefault:
+        input.isDefault ??
+        !db.addresses.some((a) => a.customerId === customer.id),
+    };
+    db.addresses.push(next);
+    mockDbStore.persist();
+    return { ...next };
+  }
+
+  async deleteAddress(auth: AuthContext, addressId: string): Promise<void> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const customer = db.customers.find((c) => c.userId === valid.user.id);
+    const idx = db.addresses.findIndex(
+      (a) =>
+        a.id === addressId &&
+        (customer ? a.customerId === customer.id : true),
+    );
+    if (idx === -1) throw new Error('Address not found');
+    db.addresses.splice(idx, 1);
+    mockDbStore.persist();
+  }
 }
 
 export class MockSettingsRepository implements SettingsRepository {
@@ -1975,6 +2040,84 @@ export class MockSettingsRepository implements SettingsRepository {
     });
     mockDbStore.persist();
     return { ...outlet };
+  }
+
+  async listCoupons(auth: AuthContext): Promise<Coupon[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    if (valid.user.role !== Role.Admin && valid.user.role !== Role.Manager) {
+      throw new AuthorizationError('Forbidden: coupons management requires manager or admin');
+    }
+    return mockDbStore.getDb().coupons.map((c) => ({ ...c }));
+  }
+
+  async createCoupon(auth: AuthContext, input: CouponCreateInput): Promise<Coupon> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    if (valid.user.role !== Role.Admin && valid.user.role !== Role.Manager) {
+      throw new AuthorizationError('Forbidden: coupons management requires manager or admin');
+    }
+    const db = mockDbStore.getDb();
+    const code = input.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length < 3) throw new Error('Coupon code must be at least 3 letters/numbers');
+    if (db.coupons.some((c) => c.code.toUpperCase() === code)) {
+      throw new Error(`Coupon "${code}" already exists`);
+    }
+    if (!Number.isFinite(input.discountValue) || input.discountValue <= 0) {
+      throw new Error('Enter a positive discount value');
+    }
+    if (input.discountType === 'percent' && input.discountValue > 90) {
+      throw new Error('Percentage discount cannot exceed 90%');
+    }
+    const next: Coupon = {
+      id: `cpn-${Date.now()}`,
+      code,
+      discountType: input.discountType,
+      discountValue:
+        input.discountType === 'percent'
+          ? Math.round(input.discountValue)
+          : Math.round(input.discountValue),
+      minCartPoisha: Math.max(0, Math.round(input.minCartPoisha)),
+      categoryId: null,
+      maxUses: 500,
+      usedCount: 0,
+      expiresAt: input.expiresAt,
+      isActive: true,
+    };
+    db.coupons.unshift(next);
+    mockDbStore.persist();
+    return { ...next };
+  }
+
+  async setCouponActive(
+    auth: AuthContext,
+    couponId: string,
+    isActive: boolean,
+  ): Promise<Coupon> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    if (valid.user.role !== Role.Admin && valid.user.role !== Role.Manager) {
+      throw new AuthorizationError('Forbidden: coupons management requires manager or admin');
+    }
+    const db = mockDbStore.getDb();
+    const target = db.coupons.find((c) => c.id === couponId);
+    if (!target) throw new Error('Coupon not found');
+    target.isActive = isActive;
+    mockDbStore.persist();
+    return { ...target };
+  }
+
+  async deleteCoupon(auth: AuthContext, couponId: string): Promise<void> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    if (valid.user.role !== Role.Admin && valid.user.role !== Role.Manager) {
+      throw new AuthorizationError('Forbidden: coupons management requires manager or admin');
+    }
+    const db = mockDbStore.getDb();
+    const idx = db.coupons.findIndex((c) => c.id === couponId);
+    if (idx === -1) throw new Error('Coupon not found');
+    db.coupons.splice(idx, 1);
+    mockDbStore.persist();
   }
 
   async updateDeliveryZone(

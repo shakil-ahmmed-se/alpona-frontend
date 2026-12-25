@@ -25,6 +25,7 @@ interface AuthContextValue {
   activeOutletId: string;
   setActiveOutletId: (outletId: string) => void;
   login: (email: string, password: string) => Promise<AuthContext>;
+  loginWithGoogleCode: (code: string) => Promise<AuthContext>;
   logout: () => Promise<void>;
   simulateTokenExpiry: () => void;
   handleApiError: (err: unknown) => string;
@@ -67,6 +68,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return next;
   }, []);
 
+  const loginWithGoogleCode = useCallback(async (code: string) => {
+    const next = await repositories.auth.loginWithGoogleCode(code);
+    setSession(next);
+    setActiveOutletId(resolveInitialOutlet(next));
+    return next;
+  }, []);
+
   const logout = useCallback(async () => {
     await repositories.auth.logout();
     setSession(null);
@@ -103,6 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         activeOutletId,
         setActiveOutletId,
         login,
+        loginWithGoogleCode,
         logout,
         simulateTokenExpiry,
         handleApiError,

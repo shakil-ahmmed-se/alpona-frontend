@@ -282,7 +282,13 @@
     "resendOtp": "আবার কোড পাঠান",
     "resendIn": "{seconds} সেকেন্ড পর আবার পাঠান",
     "googleButton": "Google দিয়ে চালিয়ে যান",
-    "googleNotice": "Google সাইন-ইনের জন্য ব্যাকএন্ড প্রজেক্টে OAuth Client ID প্রয়োজন। এই প্রিভিউতে মোবাইল OTP বা ইমেইল সাইন-ইন ব্যবহার করুন।"
+    "googleNotice": "লাইভ ব্যাকএন্ডের সাথে যুক্ত থাকলে Google সাইন-ইন পাওয়া যাবে। এই প্রিভিউতে মোবাইল OTP বা ইমেইল সাইন-ইন ব্যবহার করুন।",
+    "googleCompleting": "Google দিয়ে সাইন ইন করা হচ্ছে…",
+    "googleFailed": "Google সাইন-ইন সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।",
+    "googleCancelled": "Google সাইন-ইন বাতিল করা হয়েছে।",
+    "googleNotConfigured": "সার্ভারে এখনো Google সাইন-ইন চালু করা হয়নি।",
+    "googleStaffNotAllowed": "স্টাফ অ্যাকাউন্টে ইমেইল ও পাসওয়ার্ড দিয়ে সাইন ইন করতে হবে।",
+    "googleEmailNotVerified": "আপনার Google ইমেইল ঠিকানা যাচাইকৃত নয়।"
   },
   "trust": {
     "supportTitle": "সহায়তা ও নীতিমালা",

@@ -4,10 +4,9 @@
  */
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { Award, MapPin, Package, Plus, RotateCcw } from 'lucide-react';
+import { Award, MapPin, Package, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useI18n } from '../../app/i18n';
 import { BD_DIVISIONS } from '../../mocks/data/bdLocations';
-import { mockDbStore } from '../../services/mockDb';
 import { repositories } from '../../services/repositories';
 import type { AuthContext, CustomerAddress, Order } from '../../shared/types/domain';
 import { useCart } from '../cart/CartContext';
@@ -18,18 +17,21 @@ interface CustomerAccountPanelProps {
   onTrackOrder: (orderNumber: string, phone: string) => void;
 }
 
+function extractErrorMessage(err: unknown): string {
+  return err instanceof Error
+    ? err.message.replace(/^API \d+:\s*/, '')
+    : 'Something went wrong. Please try again.';
+}
+
 export function CustomerAccountPanel({ session, onTrackOrder }: CustomerAccountPanelProps) {
   const { locale, dict, formatPrice, formatCount } = useI18n();
   const { addManyItems } = useCart();
 
-  const db = mockDbStore.getDb();
-  const customer = db.customers.find((c) => c.userId === session.user.id) ?? null;
-
-  const [addresses, setAddresses] = useState<CustomerAddress[]>(() =>
-    customer ? db.addresses.filter((a) => a.customerId === customer.id) : [],
-  );
+  const [addresses, setAddresses] = useState<CustomerAddress[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [addingAddress, setAddingAddress] = useState(false);
+  const [addressError, setAddressError] = useState<string | null>(null);
+  const [savingAddress, setSavingAddress] = useState(false);
 
   const [label, setLabel] = useState('Office');
   const [division, setDivision] = useState('Dhaka');
@@ -38,10 +40,18 @@ export function CustomerAccountPanel({ session, onTrackOrder }: CustomerAccountP
   const [streetLine, setStreetLine] = useState('');
 
   useEffect(() => {
-    void repositories.orders
-      .list(session)
-      .then((rows) => setOrders(rows))
-      .catch(() => setOrders([]));
+    let cancelled = false;
+    void Promise.allSettled([
+      repositories.customers.listAddresses(session),
+      repositories.orders.list(session),
+    ]).then(([addrResult, orderResult]) => {
+      if (cancelled) return;
+      if (addrResult.status === 'fulfilled') setAddresses(addrResult.value);
+      if (orderResult.status === 'fulfilled') setOrders(orderResult.value);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [session]);
 
   const loyalty = computeLoyaltyPoints(orders);
@@ -50,25 +60,38 @@ export function CustomerAccountPanel({ session, onTrackOrder }: CustomerAccountP
   const currentDist =
     currentDiv.districts.find((d) => d.name === district) ?? currentDiv.districts[0];
 
-  const handleAddAddress = (e: FormEvent) => {
+  const handleAddAddress = async (e: FormEvent) => {
     e.preventDefault();
-    if (!customer || !streetLine.trim()) return;
-    const nextAddr: CustomerAddress = {
-      id: `addr-${Date.now()}`,
-      customerId: customer.id,
-      label: label.trim() || 'Home',
-      division,
-      district,
-      upazila,
-      streetLine: streetLine.trim(),
-      isDefault: addresses.length === 0,
-    };
-    const latestDb = mockDbStore.getDb();
-    latestDb.addresses.push(nextAddr);
-    mockDbStore.persist();
-    setAddresses((prev) => [...prev, nextAddr]);
-    setStreetLine('');
-    setAddingAddress(false);
+    if (!streetLine.trim()) return;
+    setSavingAddress(true);
+    setAddressError(null);
+    try {
+      const nextAddr = await repositories.customers.createAddress(session, {
+        label: label.trim() || 'Home',
+        division,
+        district,
+        upazila,
+        streetLine: streetLine.trim(),
+        isDefault: addresses.length === 0,
+      });
+      setAddresses((prev) => [...prev, nextAddr]);
+      setStreetLine('');
+      setAddingAddress(false);
+    } catch (err) {
+      setAddressError(extractErrorMessage(err));
+    } finally {
+      setSavingAddress(false);
+    }
+  };
+
+  const handleDeleteAddress = async (addressId: string) => {
+    setAddressError(null);
+    try {
+      await repositories.customers.deleteAddress(session, addressId);
+      setAddresses((prev) => prev.filter((a) => a.id !== addressId));
+    } catch (err) {
+      setAddressError(extractErrorMessage(err));
+    }
   };
 
   return (
@@ -79,17 +102,24 @@ export function CustomerAccountPanel({ session, onTrackOrder }: CustomerAccountP
             <MapPin className="w-4 h-4 text-teal-700" />
             {locale === 'bn' ? 'সংরক্ষিত ঠিকানাসমূহ' : 'Saved Delivery Addresses'}
           </h2>
-          {customer && (
-            <button
-              type="button"
-              onClick={() => setAddingAddress((v) => !v)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {locale === 'bn' ? 'নতুন ঠিকানা' : 'Add Address'}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setAddingAddress((v) => !v);
+              setAddressError(null);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {locale === 'bn' ? 'নতুন ঠিকানা' : 'Add Address'}
+          </button>
         </div>
+
+        {addressError && (
+          <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+            {addressError}
+          </p>
+        )}
 
         {addingAddress && (
           <form
@@ -203,9 +233,16 @@ export function CustomerAccountPanel({ session, onTrackOrder }: CustomerAccountP
               </button>
               <button
                 type="submit"
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                disabled={savingAddress}
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer"
               >
-                {locale === 'bn' ? 'সংরক্ষণ করুন' : 'Save Address'}
+                {savingAddress
+                  ? locale === 'bn'
+                    ? 'সংরক্ষণ হচ্ছে…'
+                    : 'Saving…'
+                  : locale === 'bn'
+                    ? 'সংরক্ষণ করুন'
+                    : 'Save Address'}
               </button>
             </div>
           </form>
@@ -222,14 +259,24 @@ export function CustomerAccountPanel({ session, onTrackOrder }: CustomerAccountP
                 key={addr.id}
                 className="border border-stone-200 rounded-lg p-3 bg-stone-50 space-y-0.5"
               >
-                <p className="font-semibold text-stone-900">
-                  {addr.label}{' '}
-                  {addr.isDefault && (
-                    <span className="font-normal text-teal-700">
-                      · {locale === 'bn' ? 'ডিফল্ট' : 'Default'}
-                    </span>
-                  )}
-                </p>
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-semibold text-stone-900">
+                    {addr.label}{' '}
+                    {addr.isDefault && (
+                      <span className="font-normal text-teal-700">
+                        · {locale === 'bn' ? 'ডিফল্ট' : 'Default'}
+                      </span>
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteAddress(addr.id)}
+                    aria-label={`Delete ${addr.label} address`}
+                    className="p-1 text-stone-400 hover:text-rose-700 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
                 <p className="text-stone-600">{addr.streetLine}</p>
                 <p className="text-stone-500">
                   {addr.upazila}, {addr.district}, {addr.division}

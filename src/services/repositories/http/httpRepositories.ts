@@ -4,6 +4,7 @@
  */
 
 import {
+  CourierPartner,
   DeliveryMethod,
   OrderChannel,
   OrderFulfillmentStatus,
@@ -11,13 +12,15 @@ import {
   PaymentAttemptStatus,
   PaymentProviderCode,
   Role,
+  StockTransferStatus,
 } from '../../../shared/types/domain';
 import type {
   AuditLog,
   AuthContext,
   Category,
-  CourierPartner,
+  Coupon,
   Customer,
+  CustomerAddress,
   DeliveryZone,
   InventoryItem,
   Invoice,
@@ -30,8 +33,8 @@ import type {
   Refund,
   Shipment,
   StockMovement,
+  StockMovementReason,
   StockTransfer,
-  StockTransferStatus,
   User,
   Variant,
   WishlistItem,
@@ -41,6 +44,8 @@ import type {
   CartRepository,
   CartValidateInput,
   CartValidateResult,
+  CouponCreateInput,
+  CustomerAddressInput,
   CustomerRepository,
   InventoryRepository,
   OrderFilterParams,
@@ -121,7 +126,19 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     mockDbStore.saveSession(null);
   }
   if (!res.ok) {
-    throw new Error(`API ${res.status}: ${await res.text()}`);
+    const rawText = await res.text();
+    let message = rawText || res.statusText || `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(rawText) as { message?: unknown };
+      if (Array.isArray(parsed.message)) {
+        message = parsed.message.join('; ');
+      } else if (typeof parsed.message === 'string') {
+        message = parsed.message;
+      }
+    } catch {
+      // Response body is not JSON; keep the raw text.
+    }
+    throw new Error(`API ${res.status}: ${message}`);
   }
   if (res.status === 204) {
     return undefined as T;
@@ -129,74 +146,164 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-function buildAuthContext(accessToken: string, user: unknown): AuthContext {
-  return {
-    user: user as any,
-    token: accessToken,
-    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-  };
+/* --------------------------- enum conversions --------------------------- */
+
+type BackendPaymentMethod = 'BKASH' | 'SSLCOMMERZ' | 'COD';
+
+function toBackendPaymentMethod(method: PaymentProviderCode | string): BackendPaymentMethod {
+  switch (String(method).toLowerCase()) {
+    case 'bkash':
+      return 'BKASH';
+    case 'sslcommerz':
+      return 'SSLCOMMERZ';
+    case 'cod':
+      return 'COD';
+    default:
+      return 'COD';
+  }
 }
 
-/* --------------------------- backend → frontend mappers --------------------------- */
+function fromBackendPaymentMethod(method: string | undefined): PaymentProviderCode {
+  switch (String(method ?? '').toUpperCase()) {
+    case 'BKASH':
+      return PaymentProviderCode.Bkash;
+    case 'SSLCOMMERZ':
+      return PaymentProviderCode.SslCommerz;
+    case 'COD':
+      return PaymentProviderCode.Cod;
+    default:
+      // Already a frontend provider code?
+      if (method === PaymentProviderCode.Bkash) return PaymentProviderCode.Bkash;
+      if (method === PaymentProviderCode.SslCommerz) return PaymentProviderCode.SslCommerz;
+      return PaymentProviderCode.Cod;
+  }
+}
 
-const PAYMENT_METHOD_MAP: Record<string, PaymentProviderCode> = {
-  BKASH: PaymentProviderCode.Bkash,
-  SSLCOMMERZ: PaymentProviderCode.SslCommerz,
-  COD: PaymentProviderCode.Cod,
-};
-const PAYMENT_STATUS_MAP: Record<string, OrderPaymentStatus> = {
-  UNPAID: OrderPaymentStatus.PendingPayment,
-  PAID: OrderPaymentStatus.Paid,
-  REFUNDED: OrderPaymentStatus.Refunded,
-};
 const FULFILLMENT_STATUS_MAP: Record<string, OrderFulfillmentStatus> = {
+  PENDING: OrderFulfillmentStatus.Pending,
   PENDING_PAYMENT: OrderFulfillmentStatus.Pending,
   CONFIRMED: OrderFulfillmentStatus.Confirmed,
   PACKED: OrderFulfillmentStatus.Packed,
   DISPATCHED: OrderFulfillmentStatus.Shipped,
+  SHIPPED: OrderFulfillmentStatus.Shipped,
   DELIVERED: OrderFulfillmentStatus.Delivered,
   CANCELLED: OrderFulfillmentStatus.Cancelled,
   RETURNED: OrderFulfillmentStatus.Returned,
   REFUNDED: OrderFulfillmentStatus.Refunded,
 };
 
+function fromBackendFulfillmentStatus(status: string | undefined): OrderFulfillmentStatus {
+  const key = String(status ?? '').toUpperCase();
+  return FULFILLMENT_STATUS_MAP[key] ?? OrderFulfillmentStatus.Pending;
+}
+
+const TO_BACKEND_FULFILLMENT_STATUS: Record<OrderFulfillmentStatus, string> = {
+  [OrderFulfillmentStatus.Pending]: 'PENDING_PAYMENT',
+  [OrderFulfillmentStatus.Confirmed]: 'CONFIRMED',
+  [OrderFulfillmentStatus.Packed]: 'PACKED',
+  [OrderFulfillmentStatus.Shipped]: 'DISPATCHED',
+  [OrderFulfillmentStatus.Delivered]: 'DELIVERED',
+  [OrderFulfillmentStatus.Cancelled]: 'CANCELLED',
+  [OrderFulfillmentStatus.Returned]: 'RETURNED',
+  [OrderFulfillmentStatus.Refunded]: 'REFUNDED',
+};
+
+function toBackendOrderStatus(status: OrderFulfillmentStatus): string {
+  return TO_BACKEND_FULFILLMENT_STATUS[status] ?? 'PENDING_PAYMENT';
+}
+
+const PAYMENT_STATUS_MAP: Record<string, OrderPaymentStatus> = {
+  UNPAID: OrderPaymentStatus.PendingPayment,
+  PENDING_PAYMENT: OrderPaymentStatus.PendingPayment,
+  COD_PENDING: OrderPaymentStatus.CodPending,
+  PAID: OrderPaymentStatus.Paid,
+  PAYMENT_FAILED: OrderPaymentStatus.PaymentFailed,
+  FAILED: OrderPaymentStatus.PaymentFailed,
+  CANCELLED: OrderPaymentStatus.Cancelled,
+  EXPIRED: OrderPaymentStatus.Expired,
+  REFUNDED: OrderPaymentStatus.Refunded,
+};
+
+function fromBackendPaymentStatus(status: string | undefined): OrderPaymentStatus {
+  return PAYMENT_STATUS_MAP[String(status ?? '').toUpperCase()] ?? OrderPaymentStatus.PendingPayment;
+}
+
 function mapOrderChannel(channel: string): Order['channel'] {
-  switch (channel) {
+  switch (String(channel ?? '').toUpperCase()) {
     case 'POS':
       return OrderChannel.Pos;
     case 'SOCIAL':
+    case 'SOCIAL_COMMERCE':
       return OrderChannel.Whatsapp;
+    case 'FACEBOOK':
+      return OrderChannel.Facebook;
+    case 'WHATSAPP':
+      return OrderChannel.Whatsapp;
+    case 'INSTAGRAM':
+      return OrderChannel.Instagram;
+    case 'PHONE':
+      return OrderChannel.Phone;
     default:
       return OrderChannel.Web;
   }
 }
 
+const TRANSFER_STATUS_MAP: Record<string, StockTransferStatus> = {
+  REQUESTED: StockTransferStatus.Requested,
+  APPROVED: StockTransferStatus.Approved,
+  IN_TRANSIT: StockTransferStatus.InTransit,
+  RECEIVED: StockTransferStatus.Received,
+  REJECTED: StockTransferStatus.Rejected,
+  CANCELLED: StockTransferStatus.Rejected,
+};
+
+function fromBackendTransferStatus(status: string | undefined): StockTransferStatus {
+  const key = String(status ?? '').toUpperCase();
+  return TRANSFER_STATUS_MAP[key] ?? StockTransferStatus.Requested;
+}
+
+const TO_BACKEND_TRANSFER_STATUS: Record<StockTransferStatus, string> = {
+  [StockTransferStatus.Requested]: 'REQUESTED',
+  [StockTransferStatus.Approved]: 'APPROVED',
+  [StockTransferStatus.InTransit]: 'IN_TRANSIT',
+  [StockTransferStatus.Received]: 'RECEIVED',
+  [StockTransferStatus.Rejected]: 'REJECTED',
+};
+
+/* --------------------------- backend → frontend mappers --------------------------- */
+
 function mapBackendOrderItem(item: any): Order['items'][number] {
+  const qty = Number(item.quantity ?? item.qty ?? 0);
+  const unitPricePoisha = Number(item.unitPricePoisha ?? 0);
   return {
     id: item.id,
     orderId: item.orderId,
     variantId: item.variantId,
     sku: item.sku,
-    productName: item.productNameEn,
-    colorName: item.color,
-    size: item.size,
-    qty: item.quantity,
-    unitPricePoisha: item.unitPricePoisha,
-    lineTotalPoisha: item.lineTotalPoisha,
+    productName: item.productNameEn ?? item.productName ?? item.sku ?? '',
+    colorName: item.color ?? item.colorName ?? '',
+    size: item.size ?? '',
+    qty,
+    unitPricePoisha,
+    lineTotalPoisha: Number(item.lineTotalPoisha ?? unitPricePoisha * qty),
   };
 }
 
-function mapBackendOrder(order: any): Order {
+function mapBackendOrder(order: any, items?: any[]): Order {
+  const rawItems = items ?? order.items ?? [];
   return {
     id: order.id,
     orderNumber: order.orderNumber,
-    idempotencyKey: '',
+    idempotencyKey: order.idempotencyKey ?? '',
     outletId: order.outletId,
     customerId: order.customerId,
-    staffId: null,
+    staffId: order.createdByStaffId ?? null,
     channel: mapOrderChannel(order.channel),
-    utmSource: null,
-    deliveryMethod: DeliveryMethod.HomeDelivery,
+    utmSource: order.utmSource ?? null,
+    deliveryMethod:
+      order.deliveryMethod === DeliveryMethod.OutletPickup
+        ? DeliveryMethod.OutletPickup
+        : DeliveryMethod.HomeDelivery,
     deliveryZoneId: order.deliveryZoneId ?? null,
     shippingAddress: {
       recipientName: order.shippingAddress?.name ?? '',
@@ -206,46 +313,55 @@ function mapBackendOrder(order: any): Order {
       upazila: order.shippingAddress?.upazila ?? '',
       streetLine: order.shippingAddress?.streetAddress ?? '',
     },
-    deliveryNotes: '',
-    paymentMethod: PAYMENT_METHOD_MAP[order.paymentMethod] ?? PaymentProviderCode.Cod,
-    paymentStatus: PAYMENT_STATUS_MAP[order.paymentStatus] ?? OrderPaymentStatus.PendingPayment,
-    fulfillmentStatus: FULFILLMENT_STATUS_MAP[order.status] ?? OrderFulfillmentStatus.Pending,
-    subtotalPoisha: order.subtotalPoisha,
-    discountPoisha: order.discountPoisha,
-    vatPoisha: order.vatPoisha,
-    deliveryFeePoisha: order.deliveryFeePoisha,
-    grandTotalPoisha: order.grandTotalPoisha,
+    deliveryNotes: order.deliveryNotes ?? '',
+    paymentMethod: fromBackendPaymentMethod(order.paymentMethod),
+    paymentStatus: fromBackendPaymentStatus(order.paymentStatus),
+    fulfillmentStatus: fromBackendFulfillmentStatus(order.status),
+    subtotalPoisha: Number(order.subtotalPoisha ?? 0),
+    discountPoisha: Number(order.discountPoisha ?? 0),
+    vatPoisha: Number(order.vatPoisha ?? 0),
+    deliveryFeePoisha: Number(order.deliveryFeePoisha ?? 0),
+    grandTotalPoisha: Number(order.grandTotalPoisha ?? 0),
     couponCode: order.couponCode ?? null,
-    reservationExpiresAt: null,
-    items: (order.items ?? []).map(mapBackendOrderItem),
+    reservationExpiresAt:
+      typeof order.reservationExpiresAt === 'number'
+        ? new Date(order.reservationExpiresAt).toISOString()
+        : order.reservationExpiresAt ?? null,
+    items: (rawItems ?? []).map(mapBackendOrderItem),
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
   };
 }
 
 function mapBackendPaymentAttempt(attempt: any): PaymentAttempt {
+  const rawStatus = String(attempt.status ?? '').toUpperCase();
+  const attemptStatus =
+    rawStatus === 'PAID' || rawStatus === 'SUCCESS'
+      ? PaymentAttemptStatus.Success
+      : rawStatus === 'FAILED'
+        ? PaymentAttemptStatus.Failed
+        : rawStatus === 'PENDING_GATEWAY' || rawStatus === 'PENDING'
+          ? PaymentAttemptStatus.Pending
+          : rawStatus === 'CANCELLED'
+            ? PaymentAttemptStatus.Cancelled
+            : rawStatus === 'EXPIRED' || rawStatus === 'TIMEOUT'
+              ? PaymentAttemptStatus.Timeout
+              : PaymentAttemptStatus.Initiated;
   return {
     id: attempt.id,
     orderId: attempt.orderId,
-    provider: PAYMENT_METHOD_MAP[attempt.method] ?? PaymentProviderCode.Cod,
-    attemptStatus:
-      attempt.status === 'PAID'
-        ? PaymentAttemptStatus.Success
-        : attempt.status === 'FAILED'
-          ? PaymentAttemptStatus.Failed
-          : attempt.status === 'PENDING_GATEWAY'
-            ? PaymentAttemptStatus.Pending
-            : PaymentAttemptStatus.Initiated,
-    amountPoisha: attempt.amountPoisha,
-    gatewayPaymentId: attempt.gatewayPaymentId ?? null,
+    provider: fromBackendPaymentMethod(attempt.method ?? attempt.provider),
+    attemptStatus,
+    amountPoisha: Number(attempt.amountPoisha ?? 0),
+    gatewayPaymentId: attempt.gatewayPaymentId ?? attempt.gatewayPaymentID ?? null,
     trxId: attempt.trxId ?? null,
-    failureReason: null,
-    createdAt: attempt.createdAt,
-    updatedAt: attempt.updatedAt,
+    failureReason: attempt.failureReason ?? null,
+    createdAt: attempt.createdAt ?? new Date().toISOString(),
+    updatedAt: attempt.updatedAt ?? attempt.createdAt ?? new Date().toISOString(),
   };
 }
 
-function mapBackendProduct(p: any, categoryMap: Map<string, Category>): Product {
+function mapBackendProduct(p: any, _categoryMap?: Map<string, Category>): Product {
   return {
     id: p.id,
     categoryId: p.categoryId,
@@ -254,14 +370,18 @@ function mapBackendProduct(p: any, categoryMap: Map<string, Category>): Product 
     nameBn: p.nameBn,
     brand: p.brand ?? 'Alpona',
     fabric: p.fabric ?? 'Cotton',
-    descriptionEn: p.descriptionEn,
-    descriptionBn: p.descriptionBn,
-    basePricePoisha: p.basePricePoisha,
+    descriptionEn: p.descriptionEn ?? '',
+    descriptionBn: p.descriptionBn ?? '',
+    basePricePoisha: Number(p.basePricePoisha ?? 0),
     discountPricePoisha:
-      typeof p.salePricePoisha === 'number' ? p.salePricePoisha : null,
+      typeof p.salePricePoisha === 'number'
+        ? p.salePricePoisha
+        : typeof p.discountPricePoisha === 'number'
+          ? p.discountPricePoisha
+          : null,
     rating: typeof p.rating === 'number' ? p.rating : 4.5,
     tags: Array.isArray(p.tags) ? p.tags : [],
-    isPublished: p.isActive ?? true,
+    isPublished: p.isActive ?? p.isPublished ?? true,
     createdAt: p.createdAt,
   };
 }
@@ -271,11 +391,15 @@ function mapBackendVariant(v: any): Variant {
     id: v.id,
     productId: v.productId,
     sku: v.sku,
-    colorName: v.color,
+    colorName: v.color ?? v.colorName ?? '',
     colorHex: v.colorHex ?? '#000000',
     size: v.size,
     priceOverridePoisha:
-      typeof v.salePricePoisha === 'number' ? v.salePricePoisha : null,
+      typeof v.salePricePoisha === 'number'
+        ? v.salePricePoisha
+        : typeof v.priceOverridePoisha === 'number'
+          ? v.priceOverridePoisha
+          : null,
     costPoisha: typeof v.costPoisha === 'number' ? v.costPoisha : 0,
   };
 }
@@ -284,37 +408,416 @@ function mapBackendInventory(i: any): InventoryItem {
   return {
     variantId: i.variantId,
     outletId: i.outletId,
-    onHand: i.onHand,
-    reserved: i.reserved,
-    reorderLevel: i.reorderLevel ?? 3,
+    onHand: Number(i.onHand ?? 0),
+    reserved: Number(i.reserved ?? 0),
+    reorderLevel: Number(i.reorderLevel ?? 3),
     updatedAt: i.updatedAt,
   };
 }
 
-function mapBackendImages(productId: string, images: string[]): ProductImage[] {
-  return (images ?? []).map((url, idx) => ({
-    id: `img-${productId}-${idx}`,
-    productId,
-    colorName: 'Default',
-    colorHex: '#000000',
-    url,
-    altText: '',
-    sortOrder: idx,
-  }));
+function mapBackendImages(productId: string, images: unknown, colorNames?: string[]): ProductImage[] {
+  const list = Array.isArray(images) ? images : [];
+  const colors = (colorNames ?? []).filter((c, idx, arr) => c && arr.indexOf(c) === idx);
+  const result: ProductImage[] = [];
+  let sortOrder = 0;
+  for (const entry of list) {
+    const url = typeof entry === 'string' ? entry : (entry as any)?.url ?? '';
+    if (!url) continue;
+    if (colors.length > 0) {
+      for (const colorName of colors) {
+        result.push({
+          id: `img-${productId}-${sortOrder}`,
+          productId,
+          colorName,
+          colorHex: (entry as any)?.colorHex ?? '#000000',
+          url,
+          altText: (entry as any)?.altText ?? '',
+          sortOrder: sortOrder++,
+        });
+      }
+    } else {
+      result.push({
+        id: `img-${productId}-${sortOrder}`,
+        productId,
+        colorName: (entry as any)?.colorName ?? 'Default',
+        colorHex: (entry as any)?.colorHex ?? '#000000',
+        url,
+        altText: (entry as any)?.altText ?? '',
+        sortOrder: sortOrder++,
+      });
+    }
+  }
+  return result;
+}
+
+function mapInventoryFromRaw(variants: Variant[], rawInventory: unknown): InventoryItem[] {
+  if (Array.isArray(rawInventory) && rawInventory.length > 0) {
+    return rawInventory.map(mapBackendInventory);
+  }
+  // No per-outlet records were supplied (e.g. list endpoints). Do not invent an outlet.
+  void variants;
+  return [];
+}
+
+function mapBackendCategory(c: any): Category {
+  return {
+    id: c.id,
+    parentId: c.parentId ?? null,
+    slug: c.slug,
+    nameEn: c.nameEn,
+    nameBn: c.nameBn,
+    sortOrder: c.sortOrder ?? 0,
+  };
+}
+
+function mapBackendUser(u: any): User {
+  return {
+    id: u.id,
+    email: u.email ?? '',
+    phone: u.phone ?? '',
+    name: u.name,
+    role: u.role as Role,
+    outletIds: Array.isArray(u.outletIds) ? u.outletIds : [],
+    isActive: u.isActive ?? true,
+    createdAt: u.createdAt ?? new Date().toISOString(),
+  };
+}
+
+function buildAuthContext(accessToken: string, user: User): AuthContext {
+  return {
+    user,
+    token: accessToken,
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+  };
+}
+
+function mapBackendOutlet(o: any): Outlet {
+  const code = o.code ?? o.id;
+  return {
+    id: o.id,
+    code,
+    invoicePrefix: o.invoicePrefix ?? code,
+    nameEn: o.nameEn,
+    nameBn: o.nameBn ?? o.nameEn,
+    division: o.division ?? o.city ?? 'Dhaka',
+    district: o.district ?? o.city ?? '',
+    address: o.address ?? '',
+    phone: o.phone ?? '',
+    hours: o.hours ?? '',
+    isActive: o.isActive ?? true,
+  };
+}
+
+function mapBackendZone(z: any): DeliveryZone {
+  const threshold = Number(z.freeThresholdPoisha ?? z.freeAbovePoisha ?? 0);
+  return {
+    id: z.id,
+    code: z.code ?? String(z.id).replace(/^zone-/, '').toUpperCase(),
+    nameEn: z.nameEn,
+    nameBn: z.nameBn ?? z.nameEn,
+    feePoisha: Number(z.feePoisha ?? 0),
+    freeAbovePoisha: threshold > 0 ? threshold : null,
+  };
+}
+
+function mapBackendPlatformSettings(raw: any): PlatformSettings {
+  const s = raw ?? {};
+  const vatRatePercent =
+    typeof s.vatRatePercent === 'number'
+      ? s.vatRatePercent
+      : Number(s.vatRateBps ?? 750) / 100;
+  return {
+    vatRatePercent,
+    maxQtyPerVariantPerOrder: Number(s.maxQtyPerVariantPerOrder ?? 5),
+    codFailBlockThreshold: Number(s.codFailBlockThreshold ?? 3),
+    reservationTtlMinutes: Number(s.reservationTtlMinutes ?? s.reservationMinutes ?? 15),
+    mockLatencyMsMin: Number(s.mockLatencyMsMin ?? 250),
+    mockLatencyMsMax: Number(s.mockLatencyMsMax ?? 700),
+    failureInjectionRate: Number(s.failureInjectionRate ?? 0),
+  };
+}
+
+function mapBackendCoupon(c: any): Coupon {
+  return {
+    id: c.id,
+    code: c.code,
+    discountType: String(c.discountType ?? 'PERCENT').toUpperCase() === 'PERCENT'
+      ? 'percent'
+      : 'fixed_poisha',
+    discountValue: Number(c.discountValue ?? c.value ?? 0),
+    minCartPoisha: Number(c.minCartPoisha ?? c.minOrderPoisha ?? 0),
+    categoryId: c.categoryId ?? null,
+    maxUses: c.maxUses ?? null,
+    usedCount: Number(c.usedCount ?? 0),
+    expiresAt: c.expiresAt ?? new Date(Date.now() + 365 * 864e5).toISOString(),
+    isActive: Boolean(c.isActive),
+  };
+}
+
+function mapBackendAddress(a: any): CustomerAddress {
+  return {
+    id: a.id,
+    customerId: a.customerId ?? '',
+    label: a.label ?? 'Home',
+    division: a.division ?? '',
+    district: a.district ?? '',
+    upazila: a.upazila ?? '',
+    streetLine: a.streetLine ?? a.streetAddress ?? '',
+    isDefault: Boolean(a.isDefault),
+  };
+}
+
+function mapBackendCustomer(c: any): Customer {
+  return {
+    id: c.id,
+    userId: c.userId ?? null,
+    name: c.name,
+    phone: c.phone,
+    email: c.email ?? null,
+    tags: Array.isArray(c.tags) ? c.tags : [],
+    notes: c.notes ?? '',
+    codFailedCount: Number(c.codFailedCount ?? c.codRiskScore ?? 0),
+    isBlocked: Boolean(c.isBlocked),
+    blockReason: c.blockReason ?? null,
+    lifetimeValuePoisha: Number(c.lifetimeValuePoisha ?? c.totalSpentPoisha ?? 0),
+    createdAt: c.createdAt,
+  };
+}
+
+const MOVEMENT_REASON_MAP: Record<string, StockMovementReason> = {
+  ORDER_DEDUCT: 'sale',
+  ORDER_RESTOCK: 'cancel_restock',
+  ADJUSTMENT: 'correction',
+  TRANSFER_OUT: 'transfer_out',
+  TRANSFER_IN: 'transfer_in',
+  RETURN: 'return',
+  DAMAGE: 'damage',
+  STOCK_IN: 'stock_in',
+};
+
+const FRONTEND_MOVEMENT_REASONS: ReadonlyArray<StockMovementReason> = [
+  'sale',
+  'return',
+  'cancel_restock',
+  'damage',
+  'correction',
+  'transfer_out',
+  'transfer_in',
+  'stock_in',
+];
+
+function mapBackendMovement(m: any): StockMovement {
+  const rawReason = String(m.reason ?? '');
+  const delta = Number(m.delta ?? 0);
+  const mappedReason =
+    MOVEMENT_REASON_MAP[rawReason.toUpperCase()] ??
+    (FRONTEND_MOVEMENT_REASONS.includes(rawReason as StockMovementReason)
+      ? (rawReason as StockMovementReason)
+      : 'correction');
+  const referenceId = m.referenceId ?? '';
+  const referenceType: StockMovement['referenceType'] =
+    m.referenceType === 'order' ||
+    m.referenceType === 'transfer' ||
+    m.referenceType === 'adjustment' ||
+    m.referenceType === 'purchase'
+      ? m.referenceType
+      : String(referenceId).startsWith('trf')
+        ? 'transfer'
+        : 'order';
+  return {
+    id: m.id,
+    variantId: m.variantId,
+    outletId: m.outletId,
+    beforeOnHand: Number(m.beforeOnHand ?? m.before ?? 0),
+    delta,
+    afterOnHand: Number(m.afterOnHand ?? m.after ?? delta),
+    reason: mappedReason,
+    referenceType,
+    referenceId,
+    actorId: m.actorId ?? null,
+    createdAt: m.createdAt,
+  };
+}
+
+function mapBackendTransfer(t: any): StockTransfer {
+  const rawItems = Array.isArray(t.items) && t.items.length > 0 ? t.items : null;
+  const items = rawItems
+    ? rawItems.map((i: any) => ({
+        variantId: i.variantId ?? i.sku ?? '',
+        qty: Number(i.qty ?? i.quantity ?? 0),
+      }))
+    : [{ variantId: t.variantId ?? t.sku ?? '', qty: Number(t.quantity ?? t.qty ?? 0) }];
+  return {
+    id: t.id,
+    transferNumber: t.transferNumber ?? `TRF-${String(t.id).slice(-6).toUpperCase()}`,
+    fromOutletId: t.fromOutletId,
+    toOutletId: t.toOutletId,
+    status: fromBackendTransferStatus(t.status),
+    items,
+    notes: t.notes ?? '',
+    requestedBy: t.requestedBy ?? '',
+    approvedBy: t.approvedBy ?? null,
+    receivedBy: t.receivedBy ?? null,
+    createdAt: t.createdAt,
+    updatedAt: t.updatedAt,
+  };
+}
+
+function mapBackendShipment(raw: any): Shipment {
+  const partner = String(raw.courierPartner ?? '').toLowerCase();
+  const courierPartner = (Object.values(CourierPartner) as string[]).includes(partner)
+    ? (partner as CourierPartner)
+    : CourierPartner.SelfPickup;
+  return {
+    id: raw.id ?? `shp-${raw.orderId}`,
+    orderId: raw.orderId,
+    courierPartner,
+    consignmentId: raw.consignmentId ?? raw.courierTrackingId ?? null,
+    trackingStatus: raw.trackingStatus ?? 'dispatched',
+    codAmountPoisha: Number(raw.codAmountPoisha ?? 0),
+    codReconciled: Boolean(raw.codReconciled),
+    createdAt: raw.createdAt ?? raw.updatedAt ?? new Date().toISOString(),
+  };
+}
+
+function mapOrderToShipment(order: any): Shipment {
+  const partner = String(order.courierPartner ?? '').toLowerCase();
+  const courierPartner = (Object.values(CourierPartner) as string[]).includes(partner)
+    ? (partner as CourierPartner)
+    : CourierPartner.SelfPickup;
+  return {
+    id: `shp-${order.id}`,
+    orderId: order.id,
+    courierPartner,
+    consignmentId: order.courierTrackingId ?? null,
+    trackingStatus: order.codReconciled
+      ? 'reconciled'
+      : String(order.status ?? 'DISPATCHED').toLowerCase(),
+    codAmountPoisha:
+      String(order.paymentMethod ?? '').toUpperCase() === 'COD'
+        ? Number(order.grandTotalPoisha ?? 0)
+        : 0,
+    codReconciled: Boolean(order.codReconciled),
+    createdAt: order.updatedAt ?? order.createdAt ?? new Date().toISOString(),
+  };
+}
+
+function mapBackendInvoice(raw: any, order?: Order): Invoice {
+  const rawOrder = raw.order ?? null;
+  const orderId: string = raw.orderId ?? rawOrder?.id ?? order?.id ?? '';
+  const base = rawOrder ? mapBackendOrder(rawOrder, raw.items) : order;
+  return {
+    id: raw.id ?? `inv-${orderId}`,
+    invoiceNumber: raw.invoiceNumber ?? `INV-${base?.orderNumber ?? orderId}`,
+    orderId,
+    outletId: raw.outletId ?? base?.outletId ?? raw.outlet?.id ?? '',
+    issuedAt: raw.issuedAt ?? base?.createdAt ?? new Date().toISOString(),
+    subtotalPoisha: Number(raw.subtotalPoisha ?? base?.subtotalPoisha ?? 0),
+    discountPoisha: Number(raw.discountPoisha ?? base?.discountPoisha ?? 0),
+    vatPoisha: Number(raw.vatPoisha ?? base?.vatPoisha ?? 0),
+    deliveryFeePoisha: Number(raw.deliveryFeePoisha ?? base?.deliveryFeePoisha ?? 0),
+    grandTotalPoisha: Number(raw.grandTotalPoisha ?? base?.grandTotalPoisha ?? 0),
+  };
+}
+
+function mapBackendRefund(raw: any): Refund {
+  return {
+    id: raw.id ?? '',
+    creditNoteNumber: raw.creditNoteNumber ?? raw.creditNote ?? '',
+    orderId: raw.orderId ?? '',
+    amountPoisha: Number(raw.amountPoisha ?? 0),
+    reason: raw.reason ?? '',
+    restockOutletId: raw.restockOutletId ?? null,
+    issuedBy: raw.issuedBy ?? '',
+    createdAt: raw.createdAt ?? new Date().toISOString(),
+  };
+}
+
+function mapBackendAuditLog(a: any): AuditLog {
+  let afterSummary: string | null = a.afterSummary ?? null;
+  if (!afterSummary && a.details) {
+    try {
+      afterSummary = JSON.stringify(a.details);
+    } catch {
+      afterSummary = String(a.details);
+    }
+  }
+  return {
+    id: a.id,
+    actorId: a.actorId ?? null,
+    actorRole: (a.actorRole ?? Role.Customer) as Role,
+    outletId: a.outletId ?? null,
+    action: a.action,
+    entityType: a.entityType ?? a.resource ?? '',
+    entityId: a.entityId ?? a.resourceId ?? '',
+    beforeSummary: a.beforeSummary ?? null,
+    afterSummary,
+    createdAt: a.createdAt,
+  };
+}
+
+function mapBundle(raw: any): OrderTrackingBundle {
+  const rawOrder = raw.order ?? raw;
+  const order = mapBackendOrder(rawOrder, raw.items ?? rawOrder.items);
+  const rawAttempts = raw.attempts ?? raw.payments ?? (raw.paymentAttempt ? [raw.paymentAttempt] : []);
+  const outletRaw = raw.outlet ?? null;
+  const outlet: Outlet = outletRaw
+    ? mapBackendOutlet(outletRaw)
+    : {
+        id: order.outletId,
+        code: order.outletId,
+        invoicePrefix: order.outletId,
+        nameEn: order.outletId,
+        nameBn: order.outletId,
+        division: '',
+        district: '',
+        address: '',
+        phone: '',
+        hours: '',
+        isActive: true,
+      };
+  const shipment = raw.shipment
+    ? raw.shipment.orderNumber
+      ? mapOrderToShipment(raw.shipment)
+      : mapBackendShipment(raw.shipment)
+    : rawOrder.courierPartner
+      ? mapOrderToShipment(rawOrder)
+      : null;
+  return {
+    order,
+    outlet,
+    attempts: (rawAttempts ?? []).map(mapBackendPaymentAttempt),
+    invoice: raw.invoice ? mapBackendInvoice(raw.invoice, order) : null,
+    shipment,
+  };
 }
 
 /* ================================================================================ */
 
 export class HttpAuthRepository implements AuthRepository {
   async login(email: string, password: string): Promise<AuthContext> {
-    const result = await requestJson<{ accessToken: string; user: unknown }>(
-      '/auth/login',
+    const result = await requestJson<{ accessToken: string; user: any }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ emailOrPhone: email, password }),
+    });
+    const auth = buildAuthContext(result.accessToken, mapBackendUser(result.user));
+    mockDbStore.saveSession(auth);
+    return auth;
+  }
+
+  getGoogleLoginUrl(): string | null {
+    return `${API_BASE}/auth/google/start`;
+  }
+
+  async loginWithGoogleCode(code: string): Promise<AuthContext> {
+    const result = await requestJson<{ accessToken: string; user: any }>(
+      '/auth/google/exchange',
       {
         method: 'POST',
-        body: JSON.stringify({ emailOrPhone: email, password }),
+        body: JSON.stringify({ code }),
       },
     );
-    const auth = buildAuthContext(result.accessToken, result.user);
+    const auth = buildAuthContext(result.accessToken, mapBackendUser(result.user));
     mockDbStore.saveSession(auth);
     return auth;
   }
@@ -323,27 +826,10 @@ export class HttpAuthRepository implements AuthRepository {
     const stored = mockDbStore.loadSession();
     if (!stored) return null;
     try {
-      const me = await requestJson<{
-        id: string;
-        name: string;
-        email?: string;
-        phone?: string;
-        role: string;
-        outletIds: string[];
-      }>('/auth/me');
+      const me = await requestJson<any>('/auth/me');
       const auth: AuthContext = {
-        user: {
-          id: me.id,
-          email: me.email ?? '',
-          phone: me.phone ?? '',
-          name: me.name,
-          role: me.role as Role,
-          outletIds: me.outletIds ?? [],
-          isActive: true,
-          createdAt: new Date().toISOString(),
-        },
-        token: stored.token,
-        expiresAt: stored.expiresAt,
+        ...stored,
+        user: mapBackendUser(me),
       };
       mockDbStore.saveSession(auth);
       return auth;
@@ -404,19 +890,16 @@ export class HttpProductRepository implements ProductRepository {
           nameBn: product.nameBn,
           sortOrder: 0,
         };
+      const variants: Variant[] = (raw.variants ?? rawProduct.variants ?? []).map(
+        mapBackendVariant,
+      );
+      const colorNames = variants.map((v) => v.colorName);
       return {
         product,
         category,
-        images: mapBackendImages(product.id, rawProduct.images ?? raw.images),
-        variants: (raw.variants ?? []).map(mapBackendVariant),
-        inventory: (raw.variants ?? []).map((v: any) => ({
-        variantId: v.id,
-        outletId: 'out-dhanmondi',
-        onHand: v.availableStock ?? 0,
-        reserved: 0,
-        reorderLevel: 3,
-        updatedAt: new Date().toISOString(),
-      })),
+        images: mapBackendImages(product.id, rawProduct.images ?? raw.images, colorNames),
+        variants,
+        inventory: mapInventoryFromRaw(variants, raw.inventory),
       };
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('API 404:')) {
@@ -440,14 +923,7 @@ export class HttpProductRepository implements ProductRepository {
     const cached = getCached<Category[]>('categories');
     if (cached) return cached;
     const data = await requestJson<any[]>('/categories');
-    const mapped = data.map((c) => ({
-      id: c.id,
-      parentId: c.parentId ?? null,
-      slug: c.slug,
-      nameEn: c.nameEn,
-      nameBn: c.nameBn,
-      sortOrder: c.sortOrder ?? 0,
-    }));
+    const mapped = data.map(mapBackendCategory);
     return setCached('categories', mapped);
   }
 
@@ -469,20 +945,15 @@ export class HttpProductRepository implements ProductRepository {
           nameBn: product.nameBn,
           sortOrder: 0,
         };
-    return {
-      product,
-      category,
-      images: mapBackendImages(product.id, r.images),
-      variants: (r.variants ?? []).map(mapBackendVariant),
-      inventory: (r.variants ?? []).map((v: any) => ({
-        variantId: v.id,
-        outletId: 'out-dhanmondi',
-        onHand: v.availableStock ?? 0,
-        reserved: 0,
-        reorderLevel: 3,
-        updatedAt: new Date().toISOString(),
-      })),
-    };
+      const variants: Variant[] = (r.variants ?? []).map(mapBackendVariant);
+      const colorNames = variants.map((v) => v.colorName);
+      return {
+        product,
+        category,
+        images: mapBackendImages(product.id, r.images, colorNames),
+        variants,
+        inventory: mapInventoryFromRaw(variants, r.inventory),
+      };
     });
   }
 
@@ -495,57 +966,99 @@ export class HttpProductRepository implements ProductRepository {
       products?: any[];
       variants?: any[];
     }>('/catalog/index');
-    const categoryMap = new Map((raw.categories ?? []).map((c: any) => [c.id, c]));
-    // normalize categories
-    const cats = (raw.categories ?? []).map((c: any) => ({
-      id: c.id,
-      parentId: c.parentId ?? null,
-      slug: c.slug,
-      nameEn: c.nameEn,
-      nameBn: c.nameBn,
-      sortOrder: c.sortOrder ?? 0,
-    }));
+    const cats = (raw.categories ?? []).map(mapBackendCategory);
     const catMap = new Map(cats.map((c) => [c.id, c]));
     const products = (raw.products ?? []).map((p: any) => mapBackendProduct(p, catMap));
     const variants = (raw.variants ?? []).map(mapBackendVariant);
     return { products, variants };
   }
 
-  create(auth: AuthContext, input: Omit<Product, 'id' | 'createdAt'>): Promise<Product> {
-    return requestJson('/products', {
+  async create(auth: AuthContext, input: Omit<Product, 'id' | 'createdAt'>): Promise<Product> {
+    const raw = await requestJson<any>('/products', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        ...input,
+        salePricePoisha: input.discountPricePoisha ?? undefined,
+        isActive: input.isPublished,
+      }),
     });
+    return mapBackendProduct(raw);
   }
 
-  createWithVariants(
+  async createWithVariants(
     auth: AuthContext,
     input: ProductCreateWithVariantsInput,
   ): Promise<ProductDetailAggregate> {
-    return requestJson(
-      '/products/with-variants',
-      { method: 'POST', body: JSON.stringify(input) },
-    );
+    const [raw, categories] = await Promise.all([
+      requestJson<any>('/products/with-variants', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }),
+      this.listCategories(),
+    ]);
+    const categoryMap = new Map(categories.map((c) => [c.id, c]));
+    if (raw?.product) {
+      const product = mapBackendProduct(raw.product, categoryMap);
+      const variants: Variant[] = (raw.variants ?? []).map(mapBackendVariant);
+      const category =
+        (raw.category ? mapBackendCategory(raw.category) : categoryMap.get(product.categoryId)) ?? {
+          id: product.categoryId,
+          parentId: null,
+          slug: product.categoryId,
+          nameEn: product.nameEn,
+          nameBn: product.nameBn,
+          sortOrder: 0,
+        };
+      return {
+        product,
+        category,
+        images: mapBackendImages(product.id, raw.product.images ?? raw.images, variants.map((v) => v.colorName)),
+        variants,
+        inventory: mapInventoryFromRaw(variants, raw.inventory),
+      };
+    }
+    const product = mapBackendProduct(raw, categoryMap);
+    const variants: Variant[] = (raw?.variants ?? []).map(mapBackendVariant);
+    const category = categoryMap.get(product.categoryId) ?? {
+      id: product.categoryId,
+      parentId: null,
+      slug: product.categoryId,
+      nameEn: product.nameEn,
+      nameBn: product.nameBn,
+      sortOrder: 0,
+    };
+    return {
+      product,
+      category,
+      images: mapBackendImages(product.id, raw?.images ?? [], variants.map((v) => v.colorName)),
+      variants,
+      inventory: mapInventoryFromRaw(variants, raw?.inventory),
+    };
   }
 
-  update(auth: AuthContext, id: string, patch: Partial<Product>): Promise<Product> {
-    return requestJson(`/products/${id}`, {
+  async update(auth: AuthContext, id: string, patch: Partial<Product>): Promise<Product> {
+    const { discountPricePoisha, isPublished, ...rest } = patch;
+    const body: Record<string, unknown> = { ...rest };
+    if (discountPricePoisha !== undefined) body.salePricePoisha = discountPricePoisha ?? undefined;
+    if (isPublished !== undefined) body.isActive = isPublished;
+    const raw = await requestJson<any>(`/products/${id}`, {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(body),
     });
+    return mapBackendProduct(raw);
   }
 }
 
 export class HttpOrderRepository implements OrderRepository {
   async list(auth: AuthContext, filters?: OrderFilterParams): Promise<Order[]> {
     const raw = await requestJson<any[]>(`/orders${buildOrderListQuery(filters)}`);
-    return raw.map(mapBackendOrder);
+    return (raw ?? []).map((o) => mapBackendOrder(o));
   }
 
   async getById(auth: AuthContext, orderId: string): Promise<Order | null> {
     try {
       const raw = await requestJson<any>(`/orders/${orderId}`);
-      return mapBackendOrder(raw);
+      return raw ? mapBackendOrder(raw) : null;
     } catch {
       return null;
     }
@@ -558,16 +1071,28 @@ export class HttpOrderRepository implements OrderRepository {
 
   async createCheckoutOrder(
     input: CheckoutInput,
-    staffAuth?: AuthContext,
+    _staffAuth?: AuthContext,
   ): Promise<{ order: Order; initialAttempt: PaymentAttempt | null }> {
     const backendBody = {
       outletId: input.outletId,
       items: input.items.map((i) => ({ sku: i.variantSku, quantity: i.qty })),
-      paymentMethod:
-        PAYMENT_METHOD_MAP[input.paymentMethod] ??
-        PaymentProviderCode.Cod,
+      paymentMethod: toBackendPaymentMethod(input.paymentMethod),
       couponCode: input.couponCode ?? undefined,
-      deliveryZoneId: input.deliveryZoneId ?? undefined,
+      // `zone-pickup` is a frontend-only synthetic zone; the backend applies no
+      // delivery fee when no zone is supplied.
+      deliveryZoneId:
+        input.deliveryZoneId && input.deliveryZoneId !== 'zone-pickup'
+          ? input.deliveryZoneId
+          : undefined,
+      channel:
+        input.channel === OrderChannel.Pos
+          ? 'POS'
+          : input.channel === OrderChannel.Web
+            ? 'WEB'
+            : 'SOCIAL',
+      deliveryMethod: input.deliveryMethod,
+      deliveryNotes: input.deliveryNotes || undefined,
+      utmSource: input.utmSource ?? undefined,
       shippingAddress: {
         name: input.shippingAddress.recipientName,
         phone: input.shippingAddress.phone,
@@ -581,32 +1106,58 @@ export class HttpOrderRepository implements OrderRepository {
       order: any;
       items: any[];
       paymentAttempt: any | null;
+      attempt?: any | null;
     }>('/checkout', {
       method: 'POST',
       headers: { 'Idempotency-Key': input.idempotencyKey },
       body: JSON.stringify(backendBody),
     });
+    const attempt = result.paymentAttempt ?? result.attempt ?? null;
     return {
-      order: mapBackendOrder(result.order),
-      initialAttempt: result.paymentAttempt
-        ? mapBackendPaymentAttempt(result.paymentAttempt)
-        : null,
+      order: mapBackendOrder(result.order, result.items ?? result.order?.items),
+      initialAttempt: attempt ? mapBackendPaymentAttempt(attempt) : null,
     };
   }
 
   async createStaffOrder(auth: AuthContext, input: StaffQuickOrderInput): Promise<OrderTrackingBundle> {
-    return requestJson(
-      '/orders/staff',
-      {
-        method: 'POST',
-        headers: { 'Idempotency-Key': input.idempotencyKey },
-        body: JSON.stringify(input),
-      },
-    );
+    const raw = await requestJson<any>('/orders/staff', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': input.idempotencyKey },
+      body: JSON.stringify({
+        outletId: input.outletId,
+        channel: input.channel === OrderChannel.Pos ? 'POS' : 'SOCIAL',
+        customerName: input.shippingAddress.recipientName,
+        customerPhone: input.shippingAddress.phone,
+        items: input.items.map((i) => ({ sku: i.variantSku, quantity: i.qty })),
+        discountPercent: input.staffDiscountPercent,
+        paymentMethod: toBackendPaymentMethod(input.paymentMethod),
+        deliveryMethod: input.deliveryMethod,
+        deliveryZoneId:
+          input.deliveryZoneId && input.deliveryZoneId !== 'zone-pickup'
+            ? input.deliveryZoneId
+            : undefined,
+        deliveryNotes: input.deliveryNotes || undefined,
+        utmSource: input.utmSource ?? undefined,
+        shippingAddress: {
+          name: input.shippingAddress.recipientName,
+          phone: input.shippingAddress.phone,
+          division: input.shippingAddress.division,
+          district: input.shippingAddress.district,
+          upazila: input.shippingAddress.upazila,
+          streetAddress: input.shippingAddress.streetLine,
+        },
+      }),
+    });
+    return mapBundle(raw);
   }
 
   async collectCodPayment(auth: AuthContext, orderId: string): Promise<Order> {
-    return requestJson(`/orders/${orderId}/collect-cod`, { method: 'POST' });
+    const existing = await this.getById(auth, orderId);
+    const raw = await requestJson<any>(`/orders/${orderId}/collect-cod`, {
+      method: 'POST',
+      body: JSON.stringify({ amountPoisha: existing?.grandTotalPoisha }),
+    });
+    return raw?.order ? mapBackendOrder(raw.order, raw.items) : mapBackendOrder(raw);
   }
 
   async transitionStatus(
@@ -614,10 +1165,11 @@ export class HttpOrderRepository implements OrderRepository {
     orderId: string,
     nextStatus: OrderFulfillmentStatus,
   ): Promise<Order> {
-    return requestJson(
-      `/orders/${orderId}/status`,
-      { method: 'PATCH', body: JSON.stringify({ status: nextStatus }) },
-    );
+    const raw = await requestJson<any>(`/orders/${orderId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: toBackendOrderStatus(nextStatus) }),
+    });
+    return raw?.order ? mapBackendOrder(raw.order, raw.items) : mapBackendOrder(raw);
   }
 
   async verifyPayment(
@@ -625,29 +1177,66 @@ export class HttpOrderRepository implements OrderRepository {
     attemptId: string,
     outcome?: SimulatedGatewayOutcome,
   ): Promise<{ order: Order; attempt: PaymentAttempt }> {
-    return requestJson('/payments/verify', {
+    const result = await requestJson<any>('/payments/verify', {
       method: 'POST',
       body: JSON.stringify({
+        orderId,
         paymentAttemptId: attemptId,
         trxId: `TRX-${Date.now()}`,
-        amountPoisha: 0,
+        outcome,
       }),
     });
+    const attemptRaw = result.attempt ?? result.paymentAttempt ?? {
+      id: attemptId,
+      orderId,
+      status: result.status,
+      trxId: result.trxId,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const attempt = mapBackendPaymentAttempt(attemptRaw);
+    if (!result.order) {
+      throw new Error('Payment verification response did not include the order');
+    }
+    let order = mapBackendOrder(result.order, result.items ?? result.order.items);
+    if (attempt.attemptStatus === PaymentAttemptStatus.Failed && order.paymentStatus !== OrderPaymentStatus.Paid) {
+      order = { ...order, paymentStatus: OrderPaymentStatus.PaymentFailed };
+    }
+    return { order, attempt };
   }
 
   async retryPayment(
     orderId: string,
     nextPaymentMethod?: PaymentProviderCode,
   ): Promise<{ order: Order; attempt: PaymentAttempt | null }> {
-    return requestJson('/payments/retry', {
+    const result = await requestJson<any>('/payments/retry', {
       method: 'POST',
-      body: JSON.stringify({ orderId }),
+      body: JSON.stringify({
+        orderId,
+        paymentMethod: nextPaymentMethod ? toBackendPaymentMethod(nextPaymentMethod) : undefined,
+      }),
     });
+    if (result?.order) {
+      const attemptRaw = result.attempt ?? result.paymentAttempt ?? null;
+      return {
+        order: mapBackendOrder(result.order, result.items ?? result.order.items),
+        attempt: attemptRaw ? mapBackendPaymentAttempt(attemptRaw) : null,
+      };
+    }
+    // Legacy response: the attempt itself.
+    const order = await this.getById({} as AuthContext, orderId);
+    if (!order) throw new Error('Order not found after retrying payment');
+    return { order, attempt: result?.id ? mapBackendPaymentAttempt(result) : null };
   }
 
   async trackByOrderNumber(orderNumber: string, phone: string): Promise<OrderTrackingBundle | null> {
     const qs = new URLSearchParams({ orderNumber, phone });
-    return requestJson<OrderTrackingBundle>(`/orders/track?${qs.toString()}`).catch(() => null);
+    try {
+      const raw = await requestJson<any>(`/orders/track?${qs.toString()}`);
+      return raw ? mapBundle(raw) : null;
+    } catch {
+      return null;
+    }
   }
 
   async cancelCustomerOrder(
@@ -655,10 +1244,11 @@ export class HttpOrderRepository implements OrderRepository {
     phone: string,
     reason?: string,
   ): Promise<OrderTrackingBundle> {
-    return requestJson<OrderTrackingBundle>('/orders/track/cancel', {
+    const raw = await requestJson<any>('/orders/track/cancel', {
       method: 'POST',
       body: JSON.stringify({ orderNumber, phone, reason }),
     });
+    return mapBundle(raw);
   }
 
   async issueRefund(
@@ -668,14 +1258,16 @@ export class HttpOrderRepository implements OrderRepository {
     reason: string,
     restock = true,
   ): Promise<Refund> {
-    return requestJson(
-      `/orders/${orderId}/refund`,
-      { method: 'POST', body: JSON.stringify({ amountPoisha, reason, restock }) },
-    );
+    const raw = await requestJson<any>(`/orders/${orderId}/refund`, {
+      method: 'POST',
+      body: JSON.stringify({ amountPoisha, reason, restock }),
+    });
+    return mapBackendRefund(raw?.refund ?? raw);
   }
 
   async listShipments(auth: AuthContext, outletId?: string): Promise<Shipment[]> {
-    return requestJson<Shipment[]>(`/shipments${buildOutletScopeQuery(outletId)}`);
+    const raw = await requestJson<any[]>(`/shipments${buildOutletScopeQuery(outletId)}`);
+    return (raw ?? []).map((r) => (r.orderNumber ? mapOrderToShipment(r) : mapBackendShipment(r)));
   }
 
   async bookCourier(
@@ -683,99 +1275,164 @@ export class HttpOrderRepository implements OrderRepository {
     orderId: string,
     courierPartner: CourierPartner,
   ): Promise<Shipment> {
-    return requestJson(
-      `/orders/${orderId}/courier`,
-      { method: 'POST', body: JSON.stringify({ courierPartner }) },
-    );
+    const raw = await requestJson<any>(`/orders/${orderId}/courier`, {
+      method: 'POST',
+      body: JSON.stringify({ partner: courierPartner, courierPartner }),
+    });
+    const payload = raw?.shipment ?? raw;
+    return payload?.orderNumber ? mapOrderToShipment(payload) : mapBackendShipment(payload);
   }
 
   async reconcileCourierCod(
     auth: AuthContext,
     orderId: string,
   ): Promise<{ order: Order; shipment: Shipment }> {
-    return requestJson(`/orders/${orderId}/reconcile-cod`, { method: 'POST' });
+    const raw = await requestJson<any>(`/orders/${orderId}/reconcile-cod`, { method: 'POST' });
+    const orderRaw = raw?.order ?? raw;
+    const order = mapBackendOrder(orderRaw, raw?.items ?? orderRaw.items);
+    const shipmentRaw = raw?.shipment ?? orderRaw;
+    return {
+      order,
+      shipment: shipmentRaw?.orderNumber ? mapOrderToShipment(shipmentRaw) : mapBackendShipment(shipmentRaw),
+    };
   }
 
   async getInvoice(auth: AuthContext, orderId: string): Promise<Invoice | null> {
-    return requestJson(`/invoices/${orderId}`);
+    try {
+      const raw = await requestJson<any>(`/invoices/${orderId}`);
+      return raw ? mapBackendInvoice(raw) : null;
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('API 404:')) return null;
+      throw err;
+    }
   }
-}
-
-function mapBundle(raw: any): OrderTrackingBundle {
-  return {
-    order: mapBackendOrder(raw.order),
-    outlet: raw.outlet,
-    attempts: (raw.attempts ?? []).map(mapBackendPaymentAttempt),
-    invoice: raw.invoice ?? null,
-    shipment: raw.shipment ?? null,
-  };
 }
 
 export class HttpInventoryRepository implements InventoryRepository {
   async listByOutlet(auth: AuthContext, outletId?: string): Promise<InventoryItem[]> {
     const raw = await requestJson<any[]>(`/inventory${buildOutletScopeQuery(outletId)}`);
-    return raw.map(mapBackendInventory);
+    return (raw ?? []).map(mapBackendInventory);
   }
+
   async listMovements(auth: AuthContext, outletId?: string): Promise<StockMovement[]> {
-    return requestJson<StockMovement[]>(`/inventory/movements${buildOutletScopeQuery(outletId)}`);
+    const raw = await requestJson<any[]>(`/inventory/movements${buildOutletScopeQuery(outletId)}`);
+    return (raw ?? []).map(mapBackendMovement);
   }
+
   async adjust(auth: AuthContext, input: StockAdjustmentInput): Promise<InventoryItem> {
-    return requestJson('/inventory/adjust', {
+    const raw = await requestJson<any>('/inventory/adjust', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        outletId: input.outletId,
+        variantId: input.variantId,
+        delta: input.delta,
+        reason: input.reason,
+        note: input.note,
+      }),
     });
+    return mapBackendInventory(raw);
   }
+
   async listTransfers(auth: AuthContext, outletId?: string): Promise<StockTransfer[]> {
-    return requestJson<StockTransfer[]>(`/inventory/transfers${buildOutletScopeQuery(outletId)}`);
+    const raw = await requestJson<any[]>(`/inventory/transfers${buildOutletScopeQuery(outletId)}`);
+    return (raw ?? []).map(mapBackendTransfer);
   }
+
   async requestTransfer(auth: AuthContext, input: StockTransferCreateInput): Promise<StockTransfer> {
-    return requestJson('/inventory/transfers', {
+    const raw = await requestJson<any>('/inventory/transfers', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        fromOutletId: input.fromOutletId,
+        toOutletId: input.toOutletId,
+        notes: input.notes,
+        items: input.items.map((i) => ({ variantId: i.variantId, qty: i.qty })),
+      }),
     });
+    return mapBackendTransfer(raw);
   }
+
   async transitionTransfer(
     auth: AuthContext,
     transferId: string,
     nextStatus: StockTransferStatus,
   ): Promise<StockTransfer> {
-    return requestJson(
-      `/inventory/transfers/${transferId}/transition`,
-      { method: 'PATCH', body: JSON.stringify({ status: nextStatus }) },
-    );
+    const raw = await requestJson<any>(`/inventory/transfers/${transferId}/transition`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: TO_BACKEND_TRANSFER_STATUS[nextStatus] }),
+    });
+    return mapBackendTransfer(raw);
   }
 }
 
 export class HttpCustomerRepository implements CustomerRepository {
   async list(auth: AuthContext, query?: string): Promise<Customer[]> {
-    const qs = query ? `?q=${encodeURIComponent(query)}` : '';
-    return requestJson<Customer[]>(`/customers${qs}`);
+    const qs = query?.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+    const raw = await requestJson<any[]>(`/customers${qs}`);
+    return (raw ?? []).map(mapBackendCustomer);
   }
+
   async findByPhone(auth: AuthContext, phone: string): Promise<Customer | null> {
-    return requestJson<Customer | null>(
-      `/customers/by-phone/${encodeURIComponent(phone)}`,
-    ).catch(() => null);
+    try {
+      const raw = await requestJson<any>(`/customers/by-phone/${encodeURIComponent(phone)}`);
+      return raw ? mapBackendCustomer(raw) : null;
+    } catch {
+      return null;
+    }
   }
+
   async updateProfile(
     auth: AuthContext,
     customerId: string,
     patch: CustomerProfileUpdateInput,
   ): Promise<Customer> {
-    return requestJson(
-      `/customers/${customerId}`,
-      { method: 'PATCH', body: JSON.stringify(patch) },
-    );
+    const raw = await requestJson<any>(`/customers/${customerId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return mapBackendCustomer(raw);
   }
+
   async setBlocked(
     auth: AuthContext,
     customerId: string,
     isBlocked: boolean,
     reason: string | null,
   ): Promise<Customer> {
-    return requestJson(
-      `/customers/${customerId}/block`,
-      { method: 'PATCH', body: JSON.stringify({ isBlocked, reason }) },
-    );
+    const raw = await requestJson<any>(`/customers/${customerId}/block`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isBlocked, blockReason: reason, reason }),
+    });
+    return mapBackendCustomer(raw);
+  }
+
+  async listAddresses(auth: AuthContext): Promise<CustomerAddress[]> {
+    const raw = await requestJson<any[]>('/addresses');
+    return (raw ?? []).map(mapBackendAddress);
+  }
+
+  async createAddress(
+    auth: AuthContext,
+    input: CustomerAddressInput,
+  ): Promise<CustomerAddress> {
+    const raw = await requestJson<any>('/addresses', {
+      method: 'POST',
+      body: JSON.stringify({
+        label: input.label,
+        division: input.division,
+        district: input.district,
+        upazila: input.upazila,
+        streetAddress: input.streetLine,
+        phone: input.phone,
+        isDefault: input.isDefault ?? false,
+      }),
+    });
+    return mapBackendAddress(raw);
+  }
+
+  async deleteAddress(auth: AuthContext, addressId: string): Promise<void> {
+    await requestJson(`/addresses/${encodeURIComponent(addressId)}`, {
+      method: 'DELETE',
+    });
   }
 }
 
@@ -783,91 +1440,177 @@ export class HttpSettingsRepository implements SettingsRepository {
   async listOutlets(): Promise<Outlet[]> {
     const cached = getCached<Outlet[]>('outlets');
     if (cached) return cached;
-    return setCached('outlets', await requestJson<Outlet[]>('/outlets'));
+    const raw = await requestJson<any[]>('/outlets');
+    return setCached('outlets', (raw ?? []).map(mapBackendOutlet));
   }
+
   async listDeliveryZones(): Promise<DeliveryZone[]> {
     const cached = getCached<DeliveryZone[]>('deliveryZones');
     if (cached) return cached;
-    return setCached('deliveryZones', await requestJson<DeliveryZone[]>('/delivery-zones'));
+    const raw = await requestJson<any[]>('/delivery-zones');
+    return setCached('deliveryZones', (raw ?? []).map(mapBackendZone));
   }
+
   async getPlatformSettings(): Promise<PlatformSettings> {
-    return requestJson('/settings');
+    const raw = await requestJson<any>('/settings/public');
+    return mapBackendPlatformSettings(raw);
   }
+
   async updatePlatformSettings(
     auth: AuthContext,
     patch: PlatformSettingsPatchInput,
   ): Promise<PlatformSettings> {
-    return requestJson('/settings', {
+    const raw = await requestJson<any>('/settings', {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
+    return mapBackendPlatformSettings(raw);
   }
+
   async createOutlet(auth: AuthContext, input: OutletCreateInput): Promise<Outlet> {
-    const created = await requestJson<Outlet>('/outlets', { method: 'POST', body: JSON.stringify(input) });
+    const raw = await requestJson<any>('/outlets', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...input,
+        city: input.district,
+      }),
+    });
     invalidateApiCache('outlets');
-    return created;
+    return mapBackendOutlet(raw);
   }
+
   async toggleOutletActive(auth: AuthContext, outletId: string, isActive: boolean): Promise<Outlet> {
-    const updated = await requestJson<Outlet>(`/outlets/${outletId}`, {
+    const raw = await requestJson<any>(`/outlets/${outletId}`, {
       method: 'PATCH',
       body: JSON.stringify({ isActive }),
     });
     invalidateApiCache('outlets');
-    return updated;
+    return mapBackendOutlet(raw);
   }
+
   async updateDeliveryZone(
     auth: AuthContext,
     zoneId: string,
     patch: { feePoisha: Poisha; freeAbovePoisha: Poisha | null },
   ): Promise<DeliveryZone> {
-    const updated = await requestJson<DeliveryZone>(
-      `/delivery-zones/${zoneId}`,
-      { method: 'PATCH', body: JSON.stringify(patch) },
-    );
+    const raw = await requestJson<any>(`/delivery-zones/${zoneId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        feePoisha: patch.feePoisha,
+        freeAbovePoisha: patch.freeAbovePoisha,
+        freeThresholdPoisha: patch.freeAbovePoisha ?? 0,
+      }),
+    });
     invalidateApiCache('deliveryZones');
-    return updated;
+    return mapBackendZone(raw);
   }
+
   async listStaff(auth: AuthContext): Promise<User[]> {
-    return requestJson<User[]>('/staff');
+    const raw = await requestJson<any[]>('/staff');
+    return (raw ?? []).map(mapBackendUser);
   }
+
   async createStaff(auth: AuthContext, input: StaffUserInput): Promise<User> {
-    return requestJson('/staff', { method: 'POST', body: JSON.stringify(input) });
+    const raw = await requestJson<any>('/staff', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return mapBackendUser(raw);
   }
+
   async updateStaff(
     auth: AuthContext,
     userId: string,
     patch: { role?: Role; outletIds?: string[]; isActive?: boolean },
   ): Promise<User> {
-    return requestJson(`/staff/${userId}`, {
+    const raw = await requestJson<any>(`/staff/${userId}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
+    return mapBackendUser(raw);
   }
+
   async listAuditLogs(auth: AuthContext): Promise<AuditLog[]> {
-    return requestJson<AuditLog[]>('/audit-logs');
+    const raw = await requestJson<any[]>('/audit-logs');
+    return (raw ?? []).map(mapBackendAuditLog);
+  }
+
+  async listCoupons(auth: AuthContext): Promise<Coupon[]> {
+    const raw = await requestJson<any[]>('/coupons/admin');
+    return (raw ?? []).map(mapBackendCoupon);
+  }
+
+  async createCoupon(auth: AuthContext, input: CouponCreateInput): Promise<Coupon> {
+    const raw = await requestJson<any>('/coupons', {
+      method: 'POST',
+      body: JSON.stringify({
+        code: input.code,
+        discountType: input.discountType === 'percent' ? 'PERCENT' : 'FIXED_POISHA',
+        value: input.discountValue,
+        minOrderPoisha: input.minCartPoisha,
+        expiresAt: input.expiresAt,
+      }),
+    });
+    return mapBackendCoupon(raw);
+  }
+
+  async setCouponActive(
+    auth: AuthContext,
+    couponId: string,
+    isActive: boolean,
+  ): Promise<Coupon> {
+    const raw = await requestJson<any>(`/coupons/${encodeURIComponent(couponId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive }),
+    });
+    return mapBackendCoupon(raw);
+  }
+
+  async deleteCoupon(auth: AuthContext, couponId: string): Promise<void> {
+    await requestJson(`/coupons/${encodeURIComponent(couponId)}`, { method: 'DELETE' });
   }
 }
 
 export class HttpCartRepository implements CartRepository {
   async validate(input: CartValidateInput): Promise<CartValidateResult> {
-    return requestJson<CartValidateResult>('/cart/validate', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
+    const raw = await requestJson<Omit<CartValidateResult, 'couponCode'> & { couponCode?: string | null }>(
+      '/cart/validate',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          outletId: input.outletId,
+          items: input.items.map((i) => ({ sku: i.sku, quantity: i.quantity })),
+          couponCode: input.couponCode ?? undefined,
+          deliveryZoneId: input.deliveryZoneId ?? undefined,
+        }),
+      },
+    );
+    return {
+      outletId: raw.outletId ?? input.outletId,
+      items: raw.items ?? [],
+      subtotalPoisha: raw.subtotalPoisha ?? 0,
+      discountPoisha: raw.discountPoisha ?? 0,
+      vatPoisha: raw.vatPoisha ?? 0,
+      deliveryFeePoisha: raw.deliveryFeePoisha ?? 0,
+      grandTotalPoisha: raw.grandTotalPoisha ?? 0,
+      couponCode: raw.couponCode ?? null,
+    };
   }
 }
 
 export class HttpWishlistRepository implements WishlistRepository {
   async list(auth: AuthContext): Promise<WishlistItem[]> {
     const raw = await requestJson<any[]>('/wishlist');
-    return raw.map((w) => ({ id: w.id, productId: w.productId, createdAt: w.createdAt }));
+    return (raw ?? []).map((w) => ({ id: w.id, productId: w.productId, createdAt: w.createdAt }));
   }
+
   async add(auth: AuthContext, productId: string): Promise<void> {
     await requestJson('/wishlist', {
       method: 'POST',
       body: JSON.stringify({ productId }),
     });
   }
+
   async remove(auth: AuthContext, productId: string): Promise<void> {
     await requestJson(`/wishlist/${encodeURIComponent(productId)}`, {
       method: 'DELETE',

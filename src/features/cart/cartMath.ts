@@ -44,6 +44,8 @@ export interface CartValidationResult {
   subtotalPoisha: Poisha;
   discountPoisha: Poisha;
   couponError: string | null;
+  /** Authoritative validation error returned by the API cart endpoint. */
+  error?: string | null;
   vatPoisha: Poisha;
   deliveryFeePoisha: Poisha;
   grandTotalPoisha: Poisha;

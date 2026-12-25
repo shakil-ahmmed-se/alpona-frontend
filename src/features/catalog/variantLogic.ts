@@ -35,12 +35,7 @@ export function getVariantAvailableStock(
       inv.variantId === variantId &&
       (!outletId || outletId === 'ALL' || inv.outletId === outletId),
   );
-  const scoped = filtered.reduce((sum, inv) => sum + Math.max(0, inv.onHand - inv.reserved), 0);
-  if (scoped > 0 || !outletId || outletId === 'ALL') return scoped;
-  // Fallback: any inventory for this variant
-  return inventory
-    .filter((inv) => inv.variantId === variantId)
-    .reduce((sum, inv) => sum + Math.max(0, inv.onHand - inv.reserved), 0);
+  return filtered.reduce((sum, inv) => sum + Math.max(0, inv.onHand - inv.reserved), 0);
 }
 
 export function getColorOptions(

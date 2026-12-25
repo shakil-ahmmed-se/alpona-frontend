@@ -282,7 +282,13 @@
     "resendOtp": "Resend code",
     "resendIn": "Resend in {seconds}s",
     "googleButton": "Continue with Google",
-    "googleNotice": "Google Sign-In requires an OAuth client ID in your backend project. Use Phone OTP or Email Sign-In in this frontend preview."
+    "googleNotice": "Google Sign-In is available when connected to the live backend. In this preview, use Phone OTP or Email Sign-In.",
+    "googleCompleting": "Signing in with Google…",
+    "googleFailed": "Google Sign-In could not be completed. Please try again.",
+    "googleCancelled": "Google Sign-In was cancelled.",
+    "googleNotConfigured": "Google Sign-In is not configured on the server yet.",
+    "googleStaffNotAllowed": "Staff accounts must sign in with email and password.",
+    "googleEmailNotVerified": "Your Google email address is not verified."
   },
   "trust": {
     "supportTitle": "Help & Store Policies",

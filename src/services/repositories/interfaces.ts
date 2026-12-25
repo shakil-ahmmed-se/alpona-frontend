@@ -8,7 +8,9 @@ import type {
   AuthContext,
   Category,
   CourierPartner,
+  Coupon,
   Customer,
+  CustomerAddress,
   DeliveryZone,
   InventoryItem,
   Invoice,
@@ -193,6 +195,22 @@ export interface CustomerRepository {
     isBlocked: boolean,
     reason: string | null,
   ): Promise<Customer>;
+  listAddresses(auth: AuthContext): Promise<CustomerAddress[]>;
+  createAddress(
+    auth: AuthContext,
+    input: CustomerAddressInput,
+  ): Promise<CustomerAddress>;
+  deleteAddress(auth: AuthContext, addressId: string): Promise<void>;
+}
+
+export interface CustomerAddressInput {
+  label: string;
+  division: string;
+  district: string;
+  upazila: string;
+  streetLine: string;
+  phone?: string;
+  isDefault?: boolean;
 }
 
 export interface SettingsRepository {
@@ -218,10 +236,27 @@ export interface SettingsRepository {
     patch: { role?: Role; outletIds?: string[]; isActive?: boolean },
   ): Promise<User>;
   listAuditLogs(auth: AuthContext): Promise<AuditLog[]>;
+  listCoupons(auth: AuthContext): Promise<Coupon[]>;
+  createCoupon(auth: AuthContext, input: CouponCreateInput): Promise<Coupon>;
+  setCouponActive(auth: AuthContext, couponId: string, isActive: boolean): Promise<Coupon>;
+  deleteCoupon(auth: AuthContext, couponId: string): Promise<void>;
+}
+
+export interface CouponCreateInput {
+  code: string;
+  discountType: 'percent' | 'fixed_poisha';
+  /** Percent points for `percent`, or poisha for `fixed_poisha`. */
+  discountValue: number;
+  minCartPoisha: Poisha;
+  expiresAt: string;
 }
 
 export interface AuthRepository {
   login(email: string, password: string): Promise<AuthContext>;
+  /** URL that begins the server-side Google OAuth flow, or null in mock mode. */
+  getGoogleLoginUrl(): string | null;
+  /** Exchanges the one-time code from the Google callback for a session. */
+  loginWithGoogleCode(code: string): Promise<AuthContext>;
   getSession(): Promise<AuthContext | null>;
   logout(): Promise<void>;
 }

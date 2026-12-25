@@ -6,7 +6,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { AlertTriangle, Heart, Minus, Plus, ShoppingBag, Tag, Trash2, Truck, X } from 'lucide-react';
 import { useI18n } from '../../app/i18n';
-import { mockDbStore } from '../../services/mockDb';
 import { ProductImageFrame } from '../../shared/ui/Primitives';
 import { useWishlist } from '../catalog/WishlistContext';
 import { computeFreeDeliveryProgress } from './shippingProgress';
@@ -26,6 +25,9 @@ export function CartDrawer({ onProceedToCheckout }: CartDrawerProps) {
     pickupOutletId,
     drawerOpen,
     validation,
+    outlets,
+    deliveryZones,
+    isPickup,
     setDrawerOpen,
     updateQty,
     removeItem,
@@ -54,9 +56,7 @@ export function CartDrawer({ onProceedToCheckout }: CartDrawerProps) {
 
   if (!drawerOpen) return null;
 
-  const db = mockDbStore.getDb();
-  const activeZone = db.deliveryZones.find((z) => z.id === deliveryZoneId);
-  const isPickup = activeZone?.code === 'OUTLET_PICKUP';
+  const activeZone = deliveryZones.find((z) => z.id === deliveryZoneId);
   const freeProgress = computeFreeDeliveryProgress(validation.subtotalPoisha, activeZone);
 
   const handleCouponSubmit = (e: FormEvent) => {
@@ -103,7 +103,7 @@ export function CartDrawer({ onProceedToCheckout }: CartDrawerProps) {
               className="bg-amber-50 border border-amber-200 rounded-lg p-3 flex items-start gap-2.5 text-xs text-amber-900"
             >
               <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-              <span>{dict.cart.stockWarning}</span>
+              <span>{validation.error ?? dict.cart.stockWarning}</span>
             </div>
           )}
 
@@ -319,7 +319,7 @@ export function CartDrawer({ onProceedToCheckout }: CartDrawerProps) {
                   onChange={(e) => setDeliveryZoneId(e.target.value)}
                   className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
                 >
-                  {db.deliveryZones.map((zone) => (
+                  {deliveryZones.map((zone) => (
                     <option key={zone.id} value={zone.id}>
                       {locale === 'bn' ? zone.nameBn : zone.nameEn}
                     </option>
@@ -338,7 +338,7 @@ export function CartDrawer({ onProceedToCheckout }: CartDrawerProps) {
                     onChange={(e) => setPickupOutletId(e.target.value)}
                     className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
                   >
-                    {db.outlets.map((out) => (
+                    {outlets.map((out) => (
                       <option key={out.id} value={out.id}>
                         {locale === 'bn' ? out.nameBn : out.nameEn}
                       </option>

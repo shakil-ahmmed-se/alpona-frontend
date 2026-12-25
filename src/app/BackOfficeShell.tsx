@@ -137,6 +137,52 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
     setLoading(true);
     setErrorMsg(null);
     try {
+      // Load each slice independently so one failing endpoint does not wipe
+      // the whole back-office, while still surfacing the real API error.
+      const slices = [
+        { label: 'outlets', promise: repositories.settings.listOutlets() },
+        { label: 'orders', promise: repositories.orders.list(session, { outletId: activeOutletId }) },
+        { label: 'shipments', promise: repositories.orders.listShipments(session, activeOutletId) },
+        { label: 'inventory', promise: repositories.inventory.listByOutlet(session, activeOutletId) },
+        { label: 'stock movements', promise: repositories.inventory.listMovements(session, activeOutletId) },
+        {
+          label: 'transfers',
+          promise: canTransfers
+            ? repositories.inventory.listTransfers(session, activeOutletId)
+            : Promise.resolve([] as StockTransfer[]),
+        },
+        { label: 'catalog', promise: repositories.products.listCatalogIndex() },
+        { label: 'categories', promise: repositories.products.listCategories() },
+        { label: 'delivery zones', promise: repositories.settings.listDeliveryZones() },
+        { label: 'platform settings', promise: repositories.settings.getPlatformSettings() },
+        {
+          label: 'customers',
+          promise: canCustomers
+            ? repositories.customers.list(session)
+            : Promise.resolve([] as Customer[]),
+        },
+        {
+          label: 'staff',
+          promise: canUsersManage
+            ? repositories.settings.listStaff(session)
+            : Promise.resolve([] as User[]),
+        },
+        {
+          label: 'audit logs',
+          promise: canAudit
+            ? repositories.settings.listAuditLogs(session)
+            : Promise.resolve([] as AuditLog[]),
+        },
+      ] as const;
+
+      const settled = await Promise.allSettled(slices.map((s) => s.promise));
+      const failures: string[] = [];
+      const values = settled.map((result, idx) => {
+        if (result.status === 'fulfilled') return result.value;
+        failures.push(`${slices[idx].label}: ${handleApiError(result.reason)}`);
+        return undefined;
+      });
+
       const [
         outletRows,
         orderRows,
@@ -151,38 +197,42 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
         customerRows,
         staffRows,
         auditRows,
-      ] = await Promise.all([
-        repositories.settings.listOutlets().catch(() => []),
-        repositories.orders.list(session, { outletId: activeOutletId }).catch(() => []),
-        repositories.orders.listShipments(session, activeOutletId).catch(() => []),
-        repositories.inventory.listByOutlet(session, activeOutletId).catch(() => []),
-        repositories.inventory.listMovements(session, activeOutletId).catch(() => []),
-        (canTransfers
-          ? repositories.inventory.listTransfers(session, activeOutletId)
-          : Promise.resolve([])
-        ).catch(() => []),
-        repositories.products.listCatalogIndex().catch(() => ({ products: [], variants: [] })),
-        repositories.products.listCategories().catch(() => []),
-        repositories.settings.listDeliveryZones().catch(() => []),
-        repositories.settings.getPlatformSettings().catch(() => ({} as any)),
-        (canCustomers ? repositories.customers.list(session) : Promise.resolve([])).catch(() => []),
-        (canUsersManage ? repositories.settings.listStaff(session) : Promise.resolve([])).catch(() => []),
-        (canAudit ? repositories.settings.listAuditLogs(session) : Promise.resolve([])).catch(() => []),
-      ]);
-      setOutlets(outletRows);
-      setOrders(orderRows);
-      setShipments(shipmentRows);
-      setInventory(invRows);
-      setMovements(movRows);
-      setTransfers(trfRows);
-      setProducts(catalogIndex.products);
-      setVariants(catalogIndex.variants);
-      setCategories(catRows);
-      setDeliveryZones(zoneRows);
-      setPlatformSettings(platSettings);
-      setCustomers(customerRows);
-      setStaffUsers(staffRows);
-      setAuditLogs(auditRows);
+      ] = values as [
+        Outlet[] | undefined,
+        Order[] | undefined,
+        Shipment[] | undefined,
+        InventoryItem[] | undefined,
+        StockMovement[] | undefined,
+        StockTransfer[] | undefined,
+        { products: Product[]; variants: Variant[] } | undefined,
+        Category[] | undefined,
+        DeliveryZone[] | undefined,
+        PlatformSettings | undefined,
+        Customer[] | undefined,
+        User[] | undefined,
+        AuditLog[] | undefined,
+      ];
+
+      if (outletRows) setOutlets(outletRows);
+      if (orderRows) setOrders(orderRows);
+      if (shipmentRows) setShipments(shipmentRows);
+      if (invRows) setInventory(invRows);
+      if (movRows) setMovements(movRows);
+      if (trfRows) setTransfers(trfRows);
+      if (catalogIndex) {
+        setProducts(catalogIndex.products);
+        setVariants(catalogIndex.variants);
+      }
+      if (catRows) setCategories(catRows);
+      if (zoneRows) setDeliveryZones(zoneRows);
+      if (platSettings) setPlatformSettings(platSettings);
+      if (customerRows) setCustomers(customerRows);
+      if (staffRows) setStaffUsers(staffRows);
+      if (auditRows) setAuditLogs(auditRows);
+
+      if (failures.length > 0) {
+        setErrorMsg(`Some back-office data failed to load — ${failures.join(' · ')}`);
+      }
     } catch (err) {
       setErrorMsg(handleApiError(err));
     } finally {
