@@ -8,6 +8,7 @@ import { Eye, EyeOff, MessageSquare, Plus, Tag, Trash2 } from 'lucide-react';
 import { useAuth } from '../../app/authContext';
 import { useI18n } from '../../app/i18n';
 import { repositories } from '../../services/repositories';
+import { mockDbStore } from '../../services/mockDb';
 import type { Coupon, Product } from '../../shared/types/domain';
 import { toPoisha } from '../../shared/utils/money';
 import {
@@ -27,6 +28,14 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
   const { session, handleApiError } = useAuth();
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [reviews, setReviews] = useState<ProductReviewEntry[]>(() => loadAllUserReviews());
+
+  interface FlashSale { id: string; title: string; discountPercent: number; startsAt: string; endsAt: string; isActive: boolean; }
+  const [flashSales, setFlashSales] = useState<FlashSale[]>([]);
+  const [fsTitle, setFsTitle] = useState('');
+  const [fsDiscount, setFsDiscount] = useState('15');
+  const [fsEnds, setFsEnds] = useState('');
+  const [fsError, setFsError] = useState<string | null>(null);
+  const [fsBusy, setFsBusy] = useState(false);
 
   const [newCode, setNewCode] = useState('');
   const [discountType, setDiscountType] = useState<'percent' | 'fixed_poisha'>('percent');
@@ -58,6 +67,84 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
       cancelled = true;
     };
   }, [session, handleApiError]);
+
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    const token = mockDbStore.loadSession()?.token;
+    void fetch('/api/v1/flash-sales/admin', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then((r) => r.json())
+      .then((rows) => { if (!cancelled && Array.isArray(rows)) setFlashSales(rows); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [session]);
+
+  async function handleCreateFlashSale(e: FormEvent) {
+    e.preventDefault();
+    if (!session) return;
+    setFsError(null);
+    const discount = Number(fsDiscount);
+    if (!fsTitle.trim()) { setFsError('Title is required.'); return; }
+    if (!Number.isFinite(discount) || discount <= 0 || discount > 90) { setFsError('Discount must be 1-90%.'); return; }
+    if (!fsEnds) { setFsError('End date required.'); return; }
+    setFsBusy(true);
+    try {
+      const token = mockDbStore.loadSession()?.token;
+      const res = await fetch('/api/v1/flash-sales', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ title: fsTitle.trim(), discountPercent: discount, endsAt: `${fsEnds}T23:59:59.000Z` }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const created = await res.json();
+      setFlashSales((prev) => [created, ...prev]);
+      setFsTitle('');
+      setSavedNotice(`Flash sale "${created.title}" created.`);
+    } catch (err) {
+      setFsError(err instanceof Error ? err.message : 'Failed');
+    } finally {
+      setFsBusy(false);
+    }
+  }
+
+  async function handleToggleFlashSale(fs: FlashSale) {
+    if (!session) return;
+    setFsBusy(true);
+    try {
+      const token = mockDbStore.loadSession()?.token;
+      const res = await fetch(`/api/v1/flash-sales/${fs.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ isActive: !fs.isActive }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const updated = await res.json();
+      setFlashSales((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+    } catch (err) {
+      setFsError(err instanceof Error ? err.message : 'Failed');
+    } finally {
+      setFsBusy(false);
+    }
+  }
+
+  async function handleDeleteFlashSale(fs: FlashSale) {
+    if (!session) return;
+    setFsBusy(true);
+    try {
+      const token = mockDbStore.loadSession()?.token;
+      const res = await fetch(`/api/v1/flash-sales/${fs.id}`, {
+        method: 'DELETE',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setFlashSales((prev) => prev.filter((f) => f.id !== fs.id));
+      setSavedNotice(`Flash sale "${fs.title}" deleted.`);
+    } catch (err) {
+      setFsError(err instanceof Error ? err.message : 'Failed');
+    } finally {
+      setFsBusy(false);
+    }
+  }
 
   async function handleToggleCoupon(coupon: Coupon) {
     if (!session) return;
@@ -180,6 +267,70 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
           {savedNotice}
         </p>
       )}
+
+      <section className="bg-white border border-stone-200 rounded-xl p-5 space-y-5">
+        <div className="flex items-center gap-2">
+          <Tag className="w-4 h-4 text-teal-700" />
+          <h2 className="text-sm font-semibold text-stone-900">
+            {locale === 'bn' ? 'ফ্ল্যাশ সেল' : 'Flash Sales'} ({formatCount(flashSales.length)})
+          </h2>
+        </div>
+        <form onSubmit={handleCreateFlashSale} className="bg-stone-50 border border-stone-200 rounded-lg p-4 grid gap-3 sm:grid-cols-12 items-end">
+          <div className="sm:col-span-5 space-y-1">
+            <label className="block text-[11px] font-medium text-stone-600">Title</label>
+            <input type="text" required value={fsTitle} onChange={(e) => setFsTitle(e.target.value)} placeholder="Eid Flash Sale" className="w-full px-3 py-1.5 text-xs bg-white border border-stone-300 rounded-lg" />
+          </div>
+          <div className="sm:col-span-2 space-y-1">
+            <label className="block text-[11px] font-medium text-stone-600">Discount %</label>
+            <input type="number" min="1" max="90" required value={fsDiscount} onChange={(e) => setFsDiscount(e.target.value)} className="w-full px-2.5 py-1.5 text-xs bg-white border border-stone-300 rounded-lg tabular-nums" />
+          </div>
+          <div className="sm:col-span-3 space-y-1">
+            <label className="block text-[11px] font-medium text-stone-600">Ends</label>
+            <input type="date" required value={fsEnds} onChange={(e) => setFsEnds(e.target.value)} className="w-full px-2 py-1.5 text-xs bg-white border border-stone-300 rounded-lg" />
+          </div>
+          <div className="sm:col-span-2 flex items-end">
+            <button type="submit" disabled={fsBusy} className="w-full inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer">
+              <Plus className="w-3.5 h-3.5" /> Add
+            </button>
+          </div>
+          {fsError && <p role="alert" className="sm:col-span-12 text-xs text-rose-700">{fsError}</p>}
+        </form>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs tabular-nums">
+            <thead className="bg-stone-50 border-y border-stone-200 text-stone-600">
+              <tr>
+                <th className="py-2.5 px-3 font-medium">Title</th>
+                <th className="py-2.5 px-3 font-medium">Discount</th>
+                <th className="py-2.5 px-3 font-medium">Ends</th>
+                <th className="py-2.5 px-3 font-medium">Status</th>
+                <th className="py-2.5 px-3 text-right font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-100">
+              {flashSales.map((f) => (
+                <tr key={f.id}>
+                  <td className="py-2.5 px-3 font-semibold text-stone-900">{f.title}</td>
+                  <td className="py-2.5 px-3 text-stone-700">{f.discountPercent}%</td>
+                  <td className="py-2.5 px-3 text-stone-600">{new Date(f.endsAt).toLocaleDateString('en-GB')}</td>
+                  <td className="py-2.5 px-3">
+                    <span className={f.isActive ? 'text-teal-700 font-medium' : 'text-stone-400'}>{f.isActive ? 'Active' : 'Paused'}</span>
+                  </td>
+                  <td className="py-2.5 px-3 text-right">
+                    <div className="inline-flex items-center gap-1.5">
+                      <button type="button" disabled={fsBusy} onClick={() => void handleToggleFlashSale(f)} className="px-2.5 py-1 text-[11px] font-medium text-stone-700 bg-white border border-stone-300 hover:border-stone-400 disabled:opacity-50 rounded-md cursor-pointer">
+                        {f.isActive ? 'Pause' : 'Activate'}
+                      </button>
+                      <button type="button" disabled={fsBusy} onClick={() => void handleDeleteFlashSale(f)} aria-label={`Delete ${f.title}`} className="p-1 text-rose-700 bg-white border border-stone-300 hover:border-rose-300 disabled:opacity-50 rounded-md cursor-pointer">
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       <section className="bg-white border border-stone-200 rounded-xl p-5 space-y-5">
         <div className="flex items-center gap-2">
