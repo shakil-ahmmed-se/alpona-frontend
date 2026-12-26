@@ -145,10 +145,30 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
       // the whole back-office, while still surfacing the real API error.
       const slices = [
         { label: 'outlets', promise: repositories.settings.listOutlets() },
-        { label: 'orders', promise: repositories.orders.list(session, { outletId: activeOutletId }) },
-        { label: 'shipments', promise: repositories.orders.listShipments(session, activeOutletId) },
-        { label: 'inventory', promise: repositories.inventory.listByOutlet(session, activeOutletId) },
-        { label: 'stock movements', promise: repositories.inventory.listMovements(session, activeOutletId) },
+        {
+          label: 'orders',
+          promise: canOrders
+            ? repositories.orders.list(session, { outletId: activeOutletId })
+            : Promise.resolve([]),
+        },
+        {
+          label: 'shipments',
+          promise: canOrders
+            ? repositories.orders.listShipments(session, activeOutletId)
+            : Promise.resolve([]),
+        },
+        {
+          label: 'inventory',
+          promise: canInventory
+            ? repositories.inventory.listByOutlet(session, activeOutletId)
+            : Promise.resolve([]),
+        },
+        {
+          label: 'stock movements',
+          promise: canInventory
+            ? repositories.inventory.listMovements(session, activeOutletId)
+            : Promise.resolve([]),
+        },
         {
           label: 'transfers',
           promise: canTransfers

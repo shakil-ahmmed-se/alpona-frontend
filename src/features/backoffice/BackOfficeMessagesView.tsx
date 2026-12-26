@@ -22,6 +22,7 @@ import { useCan } from '../../app/authContext';
 import { useI18n } from '../../app/i18n';
 import { can } from '../auth-rbac/permissions';
 import { repositories } from '../../services/repositories';
+import { subscribeRealtimeEvents } from '../../services/realtime/eventStream';
 import {
   CONTACT_MESSAGE_STATUSES,
   Role,
@@ -167,6 +168,15 @@ export function BackOfficeMessagesView({ session, outlets }: BackOfficeMessagesV
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const isAdmin = session.user.role === Role.Admin;
+
+  useEffect(() => {
+    if (!canRead) return;
+    return subscribeRealtimeEvents((evt) => {
+      if (evt.type === 'contact:created') {
+        setReloadKey((k) => k + 1);
+      }
+    });
+  }, [canRead]);
 
   // Debounce the search box so every keystroke does not hit the API.
   useEffect(() => {
