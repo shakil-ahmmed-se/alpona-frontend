@@ -133,6 +133,11 @@ export function ProductCareAndReviews({
     setTimeout(() => setCopiedWhatsApp(false), 2000);
   };
 
+  const whatsappHref = `https://wa.me/8801994636030?text=${encodeURIComponent(whatsappMessage)}`;
+  const messengerHref = `https://m.me/alpona.dhaka?ref=${encodeURIComponent(
+    `product:${product.slug}:${selectedSku ?? 'choose-variant'}`,
+  )}`;
+
   return (
     <section
       id="product-info-tabs"
@@ -350,6 +355,16 @@ export function ProductCareAndReviews({
             >
               {locale === 'bn' ? 'রিভিউ প্রকাশ করুন' : 'Submit Review'}
             </button>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <a href={whatsappHref} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg">
+                {locale === 'bn' ? 'হোয়াটসঅ্যাপে পাঠান' : 'Send on WhatsApp'}
+              </a>
+              <a href={messengerHref} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg">
+                {locale === 'bn' ? 'মেসেঞ্জারে পাঠান' : 'Send on Messenger'}
+              </a>
+            </div>
           </form>
         </div>
       )}

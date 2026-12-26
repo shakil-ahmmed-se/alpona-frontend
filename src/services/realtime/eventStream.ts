@@ -14,6 +14,7 @@ const API_BASE =
   (typeof import.meta !== 'undefined' &&
     (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
   '/api/v1';
+import { mockDbStore } from '../mockDb';
 
 export function subscribeRealtimeEvents(
   onEvent: (event: RealtimeEvent) => void,
@@ -22,7 +23,9 @@ export function subscribeRealtimeEvents(
     return () => {};
   }
 
-  const source = new EventSource(`${API_BASE}/events/stream`);
+  const token = mockDbStore.loadSession()?.token;
+  if (!token) return () => {};
+  const source = new EventSource(`${API_BASE}/events/stream?token=${encodeURIComponent(token)}`);
   source.onmessage = (msg) => {
     try {
       const parsed = JSON.parse(msg.data) as RealtimeEvent;

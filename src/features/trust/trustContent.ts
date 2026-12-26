@@ -38,6 +38,7 @@ export const SUPPORT_CHANNELS = {
   whatsappDigits: '8801994636030',
   email: 'care@alpona.bd',
   facebookHandle: '@alpona.dhaka',
+  messengerUsername: 'alpona.dhaka',
   hoursEn: 'Daily, 10:00 AM – 9:30 PM (BST)',
   hoursBn: 'প্রতিদিন, সকাল ১০:০০ – রাত ৯:৩০',
 } as const;

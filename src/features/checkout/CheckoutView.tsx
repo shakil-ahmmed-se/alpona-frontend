@@ -82,7 +82,10 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
   const [selectedOutletId, setSelectedOutletId] = useState<string>(
     pickupOutletId || outlets[0]?.id || '',
   );
-  const [paymentChannel, setPaymentChannel] = useState<PaymentChannelId>('bkash');
+  // SSLCommerz is the configured real gateway in API mode. Keep it as the
+  // default so customers are never sent to the local bKash simulator by
+  // accident. bKash requires a separate tokenized-gateway integration.
+  const [paymentChannel, setPaymentChannel] = useState<PaymentChannelId>('card');
   const selectedChannelOption = getPaymentChannelOption(paymentChannel);
   const paymentMethod: PaymentProviderCode = selectedChannelOption.providerCode;
 
@@ -95,6 +98,12 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
       );
     }
   }, [outlets, selectedOutletId, pickupOutletId]);
+
+  useEffect(() => {
+    if (selectedOutletId && selectedOutletId !== pickupOutletId) {
+      setPickupOutletId(selectedOutletId);
+    }
+  }, [selectedOutletId, pickupOutletId, setPickupOutletId]);
 
   const defaultCustomer = useMemo(() => {
     if (!session || session.user.role !== Role.Customer) return null;
@@ -144,6 +153,55 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
   } | null>(null);
   const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
   const [confirmedBundle, setConfirmedBundle] = useState<OrderTrackingBundle | null>(null);
+  const [gatewayResult, setGatewayResult] = useState<'fail' | 'cancel' | 'pending' | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const payment = params.get('payment');
+    const orderId = params.get('orderId');
+    if (!payment) return;
+
+    if (payment === 'fail' || payment === 'cancel' || payment === 'pending') {
+      setGatewayResult(payment);
+      return;
+    }
+
+    if (payment === 'success' && orderId) {
+      let alive = true;
+      const loadOrder = session
+        ? repositories.orders.getById(session, orderId)
+        : fetch(
+            `${
+              (typeof import.meta !== 'undefined' &&
+                (import.meta as unknown as { env?: Record<string, string> }).env
+                  ?.VITE_API_BASE_URL) ||
+              '/api/v1'
+            }/orders/${encodeURIComponent(orderId)}/payment-result`,
+          ).then((r) => (r.ok ? (r.json() as Promise<Order>) : null));
+
+      void loadOrder
+        .then((order) => {
+          if (!alive || !order) return;
+          saveGuestOrderEntry(order);
+          clearCart();
+          setConfirmedOrder({ order, attempt: null });
+        })
+        .catch(() => {
+          if (!alive) return;
+          setSubmitError('Payment succeeded, but we could not load your order details. Please check Track Order.');
+        });
+      return () => {
+        alive = false;
+      };
+    } else if (payment === 'fail') {
+      setSubmitError('Payment failed. Please try again or choose Cash on Delivery.');
+    } else if (payment === 'cancel') {
+      setSubmitError('Payment was cancelled. You can retry or choose another payment method.');
+    } else if (payment === 'pending') {
+      setSubmitError('Payment is pending verification. Please check Track Order shortly.');
+    }
+  }, [session, clearCart]);
 
   const currentDivObj = useMemo(
     () => BD_DIVISIONS.find((d) => d.name === division) ?? BD_DIVISIONS[0],
@@ -527,6 +585,20 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
     );
   }
 
+  if (gatewayResult) {
+    const title = gatewayResult === 'fail' ? 'Payment failed' : gatewayResult === 'cancel' ? 'Payment cancelled' : 'Payment pending';
+    const message = gatewayResult === 'fail'
+      ? 'SSLCommerz could not complete this payment. Your stock reservation has not been charged.'
+      : gatewayResult === 'cancel'
+        ? 'You cancelled the payment. You can return to your bag and try again.'
+        : 'We are still waiting for payment confirmation. Please check your order status shortly.';
+    return <div className="max-w-xl mx-auto mt-12 rounded-xl border border-amber-200 bg-white p-8 text-center shadow-sm">
+      <h1 className="text-2xl font-semibold text-stone-900">{title}</h1>
+      <p className="mt-3 text-sm text-stone-600">{message}</p>
+      <button type="button" onClick={() => { setGatewayResult(null); window.history.replaceState({}, '', '/checkout'); }} className="mt-6 rounded-lg bg-stone-900 px-5 py-3 text-sm font-semibold text-white">Return to checkout</button>
+    </div>;
+  }
+
   if (items.length === 0) {
     return (
       <EmptyState
@@ -629,7 +701,10 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
               <select
                 id="checkout-outlet"
                 value={selectedOutletId}
-                onChange={(e) => setSelectedOutletId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedOutletId(e.target.value);
+                  setPickupOutletId(e.target.value);
+                }}
                 className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
               >
                 {outlets.map((o) => (

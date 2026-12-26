@@ -105,6 +105,13 @@ function getCached<T>(key: string): T | null {
   return entry.value as T;
 }
 
+export async function initiateSslCommerzPayment(orderId: string): Promise<{ redirectUrl: string }> {
+  return requestJson<{ redirectUrl: string }>('/payments/initiate', {
+    method: 'POST',
+    body: JSON.stringify({ orderId }),
+  });
+}
+
 function setCached<T>(key: string, value: T, ttlMs = 5 * 60 * 1000): T {
   apiCache.set(key, { value, expiresAt: Date.now() + ttlMs });
   return value;

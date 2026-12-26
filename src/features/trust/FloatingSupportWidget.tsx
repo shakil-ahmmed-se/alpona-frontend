@@ -4,7 +4,7 @@
  */
 
 import { useState } from 'react';
-import { HelpCircle, MessageCircle, Package, Phone, X } from 'lucide-react';
+import { Facebook, HelpCircle, MessageCircle, Package, Phone, X } from 'lucide-react';
 import { useI18n } from '../../app/i18n';
 import { useEscapeKey } from '../../shared/hooks/useEscapeKey';
 import type { SupportPageSlug } from '../auth-rbac/authHelpers';
@@ -31,6 +31,7 @@ export function FloatingSupportWidget({
       ? 'হ্যালো আলপনা, আমার অর্ডার বা সাইজ সম্পর্কে সহায়তা চাই।'
       : 'Hello Alpona, I need help with sizing or my order.',
   )}`;
+  const messengerHref = `https://m.me/${SUPPORT_CHANNELS.messengerUsername}`;
 
   const positionClass = liftForMobileBar
     ? 'bottom-20 sm:bottom-5 right-4 sm:right-5'
@@ -73,6 +74,17 @@ export function FloatingSupportWidget({
             >
               <MessageCircle className="w-4 h-4 shrink-0" />
               <span>{dict.trust.whatsappCta}</span>
+            </a>
+
+            <a
+              href={messengerHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setOpen(false)}
+              className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-[#1877f2] hover:bg-[#166fe5] text-white font-medium transition-colors"
+            >
+              <Facebook className="w-4 h-4 shrink-0" />
+              <span>{locale === 'bn' ? 'মেসেঞ্জারে চ্যাট করুন' : 'Chat on Messenger'}</span>
             </a>
 
             <button

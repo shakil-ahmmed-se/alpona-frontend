@@ -8,6 +8,7 @@ import { AlertCircle, Clock, CreditCard, RefreshCw, ShieldCheck } from 'lucide-r
 import { useI18n } from '../../app/i18n';
 import type { SimulatedGatewayOutcome } from '../payments/stateMachine';
 import { repositories } from '../../services/repositories';
+import { initiateSslCommerzPayment } from '../../services/repositories/http/httpRepositories';
 import {
   OrderPaymentStatus,
   PaymentProviderCode,
@@ -47,6 +48,22 @@ export function PaymentGatewaySimulator({
   }, [order, attempt]);
 
   useEffect(() => {
+    if (repositories.dataSource !== 'api' || order.paymentMethod !== PaymentProviderCode.SslCommerz) return;
+    let cancelled = false;
+    void initiateSslCommerzPayment(order.id).then(({ redirectUrl }) => {
+      if (!cancelled) window.location.assign(redirectUrl);
+    }).catch((err) => {
+      if (!cancelled) setErrorMsg(err instanceof Error ? err.message : 'Could not open SSLCommerz');
+    });
+    return () => { cancelled = true; };
+  }, [order.id, order.paymentMethod]);
+
+  // In API mode only SSLCommerz has a real gateway adapter. Never present the
+  // local "Approve payment" simulator for bKash as if it were a live provider.
+  const unsupportedApiProvider =
+    repositories.dataSource === 'api' && order.paymentMethod === PaymentProviderCode.Bkash;
+
+  useEffect(() => {
     if (!currentOrder.reservationExpiresAt) return;
     const timer = setInterval(() => {
       const diff = Math.max(
@@ -76,6 +93,22 @@ export function PaymentGatewaySimulator({
         ? 'Nagad via SSLCommerz'
         : 'Card Payment via SSLCommerz';
   const isFailed = currentOrder.paymentStatus === OrderPaymentStatus.PaymentFailed;
+  const isRealSsl = repositories.dataSource === 'api' && currentOrder.paymentMethod === PaymentProviderCode.SslCommerz;
+  if (isRealSsl) {
+    return <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+      <h3 className="font-semibold text-stone-900">Redirecting to SSLCommerz</h3>
+      <p className="text-sm text-stone-600">Your secure payment page is opening. Keep this window open until payment is complete.</p>
+      {errorMsg && <p role="alert" className="text-sm text-rose-700">{errorMsg}</p>}
+      <button type="button" className="text-sm text-teal-700 underline" onClick={() => window.location.reload()}>Try again</button>
+    </div>;
+  }
+
+  if (unsupportedApiProvider) {
+    return <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 space-y-2">
+      <h3 className="font-semibold text-amber-950">bKash gateway is not configured</h3>
+      <p className="text-sm text-amber-900">Choose Card or Nagad via SSLCommerz to continue with the real sandbox gateway.</p>
+    </div>;
+  }
 
   const handleConfirmGateway = async () => {
     setBusy(true);

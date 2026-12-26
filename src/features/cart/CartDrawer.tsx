@@ -327,10 +327,13 @@ export function CartDrawer({ onProceedToCheckout }: CartDrawerProps) {
                 </select>
               </div>
 
-              {isPickup && (
-                <div className="space-y-2">
+              <div className="space-y-2">
                   <label htmlFor="cart-pickup-outlet" className="block text-xs font-medium text-stone-700">
-                    {dict.cart.pickupOutlet}
+                    {isPickup
+                      ? dict.cart.pickupOutlet
+                      : locale === 'bn'
+                        ? 'স্টক ও অর্ডার আউটলেট'
+                        : 'Stock & fulfillment outlet'}
                   </label>
                   <select
                     id="cart-pickup-outlet"
@@ -344,8 +347,14 @@ export function CartDrawer({ onProceedToCheckout }: CartDrawerProps) {
                       </option>
                     ))}
                   </select>
-                </div>
-              )}
+                  {!isPickup && (
+                    <p className="text-[11px] text-stone-500">
+                      {locale === 'bn'
+                        ? 'এই আউটলেট থেকে আপনার পণ্যের স্টক যাচাই হবে।'
+                        : 'Stock availability and order fulfillment will be checked at this outlet.'}
+                    </p>
+                  )}
+              </div>
             </div>
           )}
         </div>
