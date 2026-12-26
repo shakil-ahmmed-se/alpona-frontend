@@ -282,9 +282,19 @@ export class MockProductRepository implements ProductRepository {
     const pageProductIds = new Set(pageItems.map((p) => p.id));
     const pageVariants = db.variants.filter((v) => pageProductIds.has(v.productId));
     const stockByProduct = computeProductStockRecord(pageVariants, db.inventory);
+    const items = pageItems.map((product) => {
+      const sizes = [
+        ...new Set(
+          db.variants
+            .filter((v) => v.productId === product.id)
+            .map((v) => v.size),
+        ),
+      ];
+      return sizes.length > 0 ? { ...product, sizes } : product;
+    });
 
     return {
-      items: pageItems,
+      items,
       total: list.length,
       fuzzyMatched,
       stockByProduct,

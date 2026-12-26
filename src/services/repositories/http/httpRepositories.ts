@@ -77,6 +77,7 @@ import {
   buildProductListQuery,
 } from './httpQueryBuilders';
 import { mockDbStore } from '../../mockDb';
+import { LOW_STOCK_THRESHOLD, type ProductStockInfo } from '../../../features/catalog/searchAndStock';
 
 const API_BASE =
   (typeof import.meta !== 'undefined' &&
@@ -362,6 +363,14 @@ function mapBackendPaymentAttempt(attempt: any): PaymentAttempt {
 }
 
 function mapBackendProduct(p: any, _categoryMap?: Map<string, Category>): Product {
+  const rawVariants = Array.isArray(p.variants) ? p.variants : [];
+  const sizes = [
+    ...new Set<string>(
+      rawVariants
+        .map((v: any) => (typeof v?.size === 'string' ? v.size : ''))
+        .filter((size: string) => size.length > 0),
+    ),
+  ];
   return {
     id: p.id,
     categoryId: p.categoryId,
@@ -381,6 +390,7 @@ function mapBackendProduct(p: any, _categoryMap?: Map<string, Category>): Produc
           : null,
     rating: typeof p.rating === 'number' ? p.rating : 4.5,
     tags: Array.isArray(p.tags) ? p.tags : [],
+    ...(sizes.length > 0 ? { sizes } : {}),
     isPublished: p.isActive ?? p.isPublished ?? true,
     createdAt: p.createdAt,
   };
@@ -864,13 +874,21 @@ export class HttpProductRepository implements ProductRepository {
     }>(`/products${buildProductListQuery(params)}`);
     const categories = await requestJson<Category[]>('/categories');
     const categoryMap = new Map(categories.map((c) => [c.id, c]));
-    const stockByProduct: Record<string, any> = {};
+    const stockByProduct: Record<string, ProductStockInfo> = {};
     for (const p of raw.data) {
       const available = (p.variants ?? []).reduce(
-        (s: number, v: any) => s + (v.availableStock ?? 0),
+        (s: number, v: any) => s + Math.max(0, Number(v.availableStock ?? 0)),
         0,
       );
-      stockByProduct[p.id] = { totalAvailable: available };
+      stockByProduct[p.id] = {
+        available,
+        status:
+          available <= 0
+            ? 'out_of_stock'
+            : available <= LOW_STOCK_THRESHOLD
+              ? 'low_stock'
+              : 'in_stock',
+      };
     }
     return {
       items: raw.data.map((p) => mapBackendProduct(p, categoryMap)),

@@ -4,35 +4,39 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Heart, Search, ShoppingBag, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Loader2, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import { useI18n } from '../../app/i18n';
 import { repositories } from '../../services/repositories';
-import { FlashSaleStrip } from './FlashSaleStrip';
-import { HeroCarousel } from './HeroCarousel';
-import { QuickViewModal } from './QuickViewModal';
+import type { ProductFilterParams } from '../../services/repositories/interfaces';
 import type { Category, Outlet, Product } from '../../shared/types/domain';
 import { toPoisha } from '../../shared/utils/money';
-import {
-  CatalogSkeletonGrid,
-  EmptyState,
-  ErrorBanner,
-  ProductImageFrame,
-} from '../../shared/ui/Primitives';
-import {
-  CATALOG_COLOR_FILTERS,
-  CATALOG_SIZE_FILTERS,
-  getCategoryPreviewImage,
-  getDiscountPercent,
-} from './productPreview';
-import {
-  selectHomeCuratedCollections,
-  type ProductStockInfo,
-} from './searchAndStock';
+import { CatalogSkeletonGrid, EmptyState, ErrorBanner } from '../../shared/ui/Primitives';
+import { useEscapeKey } from '../../shared/hooks/useEscapeKey';
+import { CatalogFilters } from './CatalogFilters';
+import { EditorialCampaign } from './EditorialCampaign';
+import { FlashSaleStrip } from './FlashSaleStrip';
+import { HeroCarousel } from './HeroCarousel';
+import { LookbookEdits } from './LookbookEdits';
+import { ProductCard } from './ProductCard';
+import { QuickViewModal } from './QuickViewModal';
+import { ShopByCategory } from './ShopByCategory';
+import { isCollectionGroupSlug } from './collectionHelpers';
+import { selectHomeCuratedCollections, type ProductStockInfo } from './searchAndStock';
 import { useWishlist } from './WishlistContext';
+
+export type CatalogSort = 'popular' | 'newest' | 'price_asc' | 'price_desc';
 
 export interface CategorySelectRequest {
   topSlug: string;
   subSlug: string | null;
+  /** Optional search query (header search). Clears the query when omitted. */
+  query?: string;
+  /** Optional sort override, e.g. `newest` for the New Arrivals nav link. */
+  sort?: CatalogSort;
+  /** Only show discounted products (Offers link). */
+  discountedOnly?: boolean;
+  /** Scroll the collection heading into view after applying (default true). */
+  scrollToListing?: boolean;
   nonce: number;
 }
 
@@ -45,7 +49,57 @@ interface CatalogViewProps {
 
 type HighlightTab = 'new' | 'best' | 'offers';
 
-const PAGE_SIZE = 12;
+const PAGE_SIZE = 20;
+const SNAPSHOT_PAGE_SIZE = 60;
+const LOAD_MORE_ROOT_MARGIN = '600px 0px';
+
+/** Mock-mode category slugs mapped onto the backend description keys. */
+const CATEGORY_DESCRIPTION_ALIASES: Record<string, string> = {
+  shirts: 'shirt',
+  't-shirts': 'shirt',
+  jeans: 'shirt',
+  kurtis: 'kurti',
+  sarees: 'saree',
+  'three-piece': 'salwar-kamiz',
+  accessories: 'shawl',
+};
+
+const supportsIntersectionObserver =
+  typeof window !== 'undefined' && 'IntersectionObserver' in window;
+
+function dedupeById(items: ReadonlyArray<Product>): Product[] {
+  const seen = new Set<string>();
+  const result: Product[] = [];
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+  }
+  return result;
+}
+
+function appendUnique(previous: ReadonlyArray<Product>, incoming: ReadonlyArray<Product>): Product[] {
+  const seen = new Set(previous.map((item) => item.id));
+  const result = [...previous];
+  for (const item of incoming) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    result.push(item);
+  }
+  return result;
+}
+
+function hasMorePages(itemsOnPage: number, pageNumber: number, total: number): boolean {
+  return itemsOnPage >= PAGE_SIZE && pageNumber * PAGE_SIZE < total;
+}
+
+function scrollToListing() {
+  window.setTimeout(() => {
+    document
+      .getElementById('featured-collection')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, 70);
+}
 
 export function CatalogView({
   onSelectProduct,
@@ -53,173 +107,129 @@ export function CatalogView({
   onProceedToCheckout,
   selectedCategoryRequest,
 }: CatalogViewProps) {
-  const { locale, dict, formatPrice, formatCount } = useI18n();
-  const { isWishlisted, toggleWishlist, recentSlugs } = useWishlist();
+  const { locale, dict, formatCount } = useI18n();
+  const { recentSlugs } = useWishlist();
+
   const [quickViewSlug, setQuickViewSlug] = useState<string | null>(null);
   const [highlightTab, setHighlightTab] = useState<HighlightTab>('new');
 
+  // ---- Filter state --------------------------------------------------------
   const [topCategorySlug, setTopCategorySlug] = useState('all');
   const [subCategorySlug, setSubCategorySlug] = useState('');
   const [colorFilter, setColorFilter] = useState('');
   const [sizeFilter, setSizeFilter] = useState('');
   const [minPriceBdt, setMinPriceBdt] = useState('');
   const [maxPriceBdt, setMaxPriceBdt] = useState('');
+  const [priceRange, setPriceRange] = useState({ min: '', max: '' });
   const [inStockOnly, setInStockOnly] = useState(false);
   const [discountedOnly, setDiscountedOnly] = useState(false);
-  const [sort, setSort] = useState<'popular' | 'newest' | 'price_asc' | 'price_desc'>('popular');
-  const [page, setPage] = useState(1);
-
-  const [searchInput, setSearchInput] = useState('');
+  const [sort, setSort] = useState<CatalogSort>('popular');
   const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [suggestions, setSuggestions] = useState<Product[]>([]);
-  const [suggestionsFuzzy, setSuggestionsFuzzy] = useState(false);
-  const [showSuggestions, setShowSuggestions] = useState(false);
-  const searchBoxRef = useRef<HTMLDivElement>(null);
+  const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
 
+  // ---- Listing state -------------------------------------------------------
   const [products, setProducts] = useState<Product[]>([]);
   const [totalProducts, setTotalProducts] = useState(0);
   const [fuzzyMatched, setFuzzyMatched] = useState(false);
   const [stockByProduct, setStockByProduct] = useState<Record<string, ProductStockInfo>>({});
-  const [catalogSnapshot, setCatalogSnapshot] = useState<Product[]>([]);
-  const [snapshotStock, setSnapshotStock] = useState<Record<string, ProductStockInfo>>({});
-  const [recentProducts, setRecentProducts] = useState<Product[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [initialError, setInitialError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+
+  // ---- Reference data ------------------------------------------------------
   const [categories, setCategories] = useState<Category[]>([]);
   const [outlets, setOutlets] = useState<Outlet[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [filtersExpanded, setFiltersExpanded] = useState(false);
+  const [catalogSnapshot, setCatalogSnapshot] = useState<Product[]>([]);
+  const [snapshotStock, setSnapshotStock] = useState<Record<string, ProductStockInfo>>({});
+
+  // ---- Refs used by the infinite-scroll controller -------------------------
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const requestSeqRef = useRef(0);
+  const pageRef = useRef(0);
+  const hasMoreRef = useRef(false);
+  const loadingMoreRef = useRef(false);
+  const initialLoadingRef = useRef(true);
+  const loadMoreErrorRef = useRef(false);
+  const activeKeyRef = useRef<string | null>(null);
 
   const activeCategorySlug = subCategorySlug || topCategorySlug;
 
+  // Debounce price inputs so typing a range does not fire a request per keystroke.
   useEffect(() => {
-    if (!selectedCategoryRequest) return;
-    setTopCategorySlug(selectedCategoryRequest.topSlug);
-    setSubCategorySlug(selectedCategoryRequest.subSlug ?? '');
-    setSearchInput('');
-    setDebouncedQuery('');
-    setPage(1);
-    const timer = setTimeout(() => {
-      document.getElementById('featured-collection')?.scrollIntoView({ behavior: 'smooth' });
-    }, 60);
-    return () => clearTimeout(timer);
-  }, [selectedCategoryRequest]);
+    const timer = window.setTimeout(() => {
+      const min = minPriceBdt.trim();
+      const max = maxPriceBdt.trim();
+      setPriceRange((prev) => (prev.min === min && prev.max === max ? prev : { min, max }));
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [minPriceBdt, maxPriceBdt]);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedQuery(searchInput.trim());
-      setPage(1);
-    }, 220);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
-
-  useEffect(() => {
-    if (!searchInput.trim()) {
-      setSuggestions([]);
-      setSuggestionsFuzzy(false);
-      return;
-    }
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const res = await repositories.products.list({
-          query: searchInput.trim(),
-          sort: 'popular',
-          page: 1,
-          pageSize: 5,
-        });
-        if (!cancelled) {
-          setSuggestions(res.items);
-          setSuggestionsFuzzy(Boolean(res.fuzzyMatched));
-        }
-      } catch {
-        if (!cancelled) {
-          setSuggestions([]);
-          setSuggestionsFuzzy(false);
-        }
-      }
-    }, 150);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
+  const listParams = useMemo<ProductFilterParams>(() => {
+    const minVal = priceRange.min !== '' ? Number(priceRange.min) : undefined;
+    const maxVal = priceRange.max !== '' ? Number(priceRange.max) : undefined;
+    return {
+      categorySlug: activeCategorySlug,
+      color: colorFilter || undefined,
+      size: sizeFilter || undefined,
+      minPricePoisha:
+        minVal !== undefined && !Number.isNaN(minVal) && minVal >= 0
+          ? toPoisha(minVal)
+          : undefined,
+      maxPricePoisha:
+        maxVal !== undefined && !Number.isNaN(maxVal) && maxVal >= 0
+          ? toPoisha(maxVal)
+          : undefined,
+      inStockOnly: inStockOnly || undefined,
+      discountedOnly: discountedOnly || undefined,
+      sort,
+      query: debouncedQuery || undefined,
     };
-  }, [searchInput]);
-
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
-        setShowSuggestions(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  const loadCatalog = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    const minVal = minPriceBdt.trim() ? Number(minPriceBdt) : undefined;
-    const maxVal = maxPriceBdt.trim() ? Number(maxPriceBdt) : undefined;
-
-    try {
-      const [prodRes, catRes, outletRes] = await Promise.all([
-        repositories.products.list({
-          categorySlug: activeCategorySlug,
-          color: colorFilter || undefined,
-          size: sizeFilter || undefined,
-          minPricePoisha:
-            minVal !== undefined && !Number.isNaN(minVal) && minVal >= 0
-              ? toPoisha(minVal)
-              : undefined,
-          maxPricePoisha:
-            maxVal !== undefined && !Number.isNaN(maxVal) && maxVal >= 0
-              ? toPoisha(maxVal)
-              : undefined,
-          inStockOnly,
-          discountedOnly,
-          sort,
-          query: debouncedQuery || undefined,
-          page,
-          pageSize: PAGE_SIZE,
-        }),
-        repositories.products.listCategories(),
-        repositories.settings.listOutlets(),
-      ]);
-      setProducts(prodRes.items);
-      setTotalProducts(prodRes.total);
-      setFuzzyMatched(Boolean(prodRes.fuzzyMatched));
-      setStockByProduct(prodRes.stockByProduct ?? {});
-      setCategories(catRes);
-      setOutlets(outletRes);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : dict.storefront.loadErrorBody);
-    } finally {
-      setLoading(false);
-    }
   }, [
     activeCategorySlug,
     colorFilter,
     sizeFilter,
-    minPriceBdt,
-    maxPriceBdt,
+    priceRange,
     inStockOnly,
     discountedOnly,
     sort,
     debouncedQuery,
-    page,
-    dict.storefront.loadErrorBody,
   ]);
 
+  const paramsKey = useMemo(() => JSON.stringify(listParams), [listParams]);
+
+  // ---- Reference data: categories, outlets, curated snapshot (once) --------
   useEffect(() => {
-    void loadCatalog();
-  }, [loadCatalog]);
+    let cancelled = false;
+    void repositories.products
+      .listCategories()
+      .then((rows) => {
+        if (!cancelled) setCategories(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setCategories([]);
+      });
+    void repositories.settings
+      .listOutlets()
+      .then((rows) => {
+        if (!cancelled) setOutlets(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setOutlets([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     void repositories.products
-      .list({ page: 1, pageSize: 60, sort: 'newest' })
+      .list({ page: 1, pageSize: SNAPSHOT_PAGE_SIZE, sort: 'newest' })
       .then((res) => {
         if (cancelled) return;
-        setCatalogSnapshot(res.items);
+        setCatalogSnapshot(dedupeById(res.items));
         setSnapshotStock(res.stockByProduct ?? {});
       })
       .catch(() => {
@@ -233,78 +243,251 @@ export function CatalogView({
     };
   }, []);
 
+  // ---- Nav / header request bridge ----------------------------------------
   useEffect(() => {
-    if (recentSlugs.length === 0 || catalogSnapshot.length === 0) {
-      setRecentProducts([]);
+    if (!selectedCategoryRequest) return;
+    setTopCategorySlug(selectedCategoryRequest.topSlug || 'all');
+    setSubCategorySlug(selectedCategoryRequest.subSlug ?? '');
+    setColorFilter('');
+    setSizeFilter('');
+    setMinPriceBdt('');
+    setMaxPriceBdt('');
+    setPriceRange({ min: '', max: '' });
+    setInStockOnly(false);
+    setDiscountedOnly(Boolean(selectedCategoryRequest.discountedOnly));
+    setDebouncedQuery((selectedCategoryRequest.query ?? '').trim());
+    setSort(selectedCategoryRequest.sort ?? 'popular');
+    if (selectedCategoryRequest.scrollToListing === false) return;
+    const timer = window.setTimeout(() => {
+      document
+        .getElementById('featured-collection')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [selectedCategoryRequest]);
+
+  // ---- Initial page load (runs on every category/filter/sort/search change)
+  const runInitialLoad = useCallback(
+    async (params: ProductFilterParams) => {
+      const seq = ++requestSeqRef.current;
+      loadingMoreRef.current = false;
+      initialLoadingRef.current = true;
+      pageRef.current = 0;
+      hasMoreRef.current = false;
+      loadMoreErrorRef.current = false;
+
+      setInitialLoading(true);
+      setInitialError(null);
+      setLoadingMore(false);
+      setLoadMoreError(null);
+      setProducts([]);
+      setTotalProducts(0);
+      setFuzzyMatched(false);
+      setStockByProduct({});
+      setHasMore(false);
+
+      try {
+        const res = await repositories.products.list({
+          ...params,
+          page: 1,
+          pageSize: PAGE_SIZE,
+        });
+        if (seq !== requestSeqRef.current) return;
+
+        const unique = dedupeById(res.items);
+        setProducts(unique);
+        setStockByProduct(res.stockByProduct ?? {});
+        setTotalProducts(res.total);
+        setFuzzyMatched(Boolean(res.fuzzyMatched));
+        pageRef.current = 1;
+        const more = hasMorePages(res.items.length, 1, res.total);
+        hasMoreRef.current = more;
+        setHasMore(more);
+        initialLoadingRef.current = false;
+        setInitialLoading(false);
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return;
+        initialLoadingRef.current = false;
+        setInitialLoading(false);
+        setInitialError(err instanceof Error ? err.message : dict.storefront.loadErrorBody);
+      }
+    },
+    [dict.storefront.loadErrorBody],
+  );
+
+  useEffect(() => {
+    // Guard against duplicate starts (e.g. StrictMode double effects) for the same query.
+    if (activeKeyRef.current === paramsKey) return;
+    const isFirstLoad = activeKeyRef.current === null;
+    activeKeyRef.current = paramsKey;
+
+    if (!isFirstLoad) {
+      // If the list just reset while the shopper was deep in the grid, bring the
+      // collection heading back into view instead of leaving them near the footer.
+      const listing = document.getElementById('featured-collection');
+      if (listing && listing.getBoundingClientRect().top < 0) {
+        listing.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    }
+    void runInitialLoad(listParams);
+  }, [paramsKey, listParams, runInitialLoad]);
+
+  // ---- Load next page (infinite scroll) -----------------------------------
+  const loadMore = useCallback(async () => {
+    if (
+      initialLoadingRef.current ||
+      loadingMoreRef.current ||
+      !hasMoreRef.current ||
+      loadMoreErrorRef.current
+    ) {
       return;
     }
-    const bySlug = new Map(catalogSnapshot.map((p) => [p.slug, p]));
-    const matched = recentSlugs
-      .map((slug) => bySlug.get(slug))
-      .filter((p): p is Product => Boolean(p))
-      .slice(0, 4);
-    setRecentProducts(matched);
-  }, [recentSlugs, catalogSnapshot]);
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
 
-  const topCategories = useMemo(
-    () => categories.filter((c) => c.parentId === null),
-    [categories],
-  );
+    const seq = requestSeqRef.current;
+    const nextPage = pageRef.current + 1;
 
-  const subCategories = useMemo(() => {
-    if (topCategorySlug === 'all') {
-      return categories.filter((c) => c.parentId !== null);
+    try {
+      const res = await repositories.products.list({
+        ...listParams,
+        page: nextPage,
+        pageSize: PAGE_SIZE,
+      });
+      // A newer initial load (filter/category/sort change) superseded this request.
+      if (seq !== requestSeqRef.current) return;
+
+      setProducts((prev) => appendUnique(prev, res.items));
+      setStockByProduct((prev) => ({ ...prev, ...(res.stockByProduct ?? {}) }));
+      setFuzzyMatched(Boolean(res.fuzzyMatched));
+      pageRef.current = nextPage;
+      const more = hasMorePages(res.items.length, nextPage, res.total);
+      hasMoreRef.current = more;
+      setHasMore(more);
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+      loadMoreErrorRef.current = true;
+      setLoadMoreError(
+        err instanceof Error ? err.message : dict.storefront.infiniteErrorBody,
+      );
     }
-    const parent = categories.find((c) => c.slug === topCategorySlug);
-    if (!parent) return [];
-    return categories.filter((c) => c.parentId === parent.id);
-  }, [categories, topCategorySlug]);
+  }, [listParams, dict.storefront.infiniteErrorBody]);
 
-  const totalPages = Math.max(1, Math.ceil(totalProducts / PAGE_SIZE));
+  const retryLoadMore = useCallback(() => {
+    loadMoreErrorRef.current = false;
+    setLoadMoreError(null);
+    void loadMore();
+  }, [loadMore]);
 
-  const hasActiveFilters = Boolean(
-    topCategorySlug !== 'all' ||
-      subCategorySlug ||
-      colorFilter ||
-      sizeFilter ||
-      minPriceBdt ||
-      maxPriceBdt ||
-      inStockOnly ||
-      discountedOnly ||
-      searchInput,
-  );
+  useEffect(() => {
+    if (!hasMore || initialLoading || initialError) return;
+    const sentinel = sentinelRef.current;
+    if (!sentinel || !supportsIntersectionObserver) return;
 
-  const resetAllFilters = () => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMore();
+        }
+      },
+      { rootMargin: LOAD_MORE_ROOT_MARGIN },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+    // `products.length` re-arms the observer after each appended page so a still
+    // visible sentinel immediately requests the following page.
+  }, [hasMore, initialLoading, initialError, products.length, loadMore]);
+
+  // ---- Filter drawer behaviour --------------------------------------------
+  const closeFilterDrawer = useCallback(() => setFilterDrawerOpen(false), []);
+  useEscapeKey(filterDrawerOpen, closeFilterDrawer);
+
+  useEffect(() => {
+    if (!filterDrawerOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [filterDrawerOpen]);
+
+  // ---- Derived values ------------------------------------------------------
+  const clearFacetFilters = useCallback(() => {
     setTopCategorySlug('all');
     setSubCategorySlug('');
     setColorFilter('');
     setSizeFilter('');
     setMinPriceBdt('');
     setMaxPriceBdt('');
+    setPriceRange({ min: '', max: '' });
     setInStockOnly(false);
     setDiscountedOnly(false);
-    setSearchInput('');
     setDebouncedQuery('');
-    setPage(1);
-  };
-
-  const handlePageChange = (nextPage: number) => {
-    setPage(nextPage);
-    document.getElementById('featured-collection')?.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  const handleHeroCategorySelect = useCallback((categorySlug: string) => {
-    setTopCategorySlug(categorySlug);
-    setSubCategorySlug('');
-    setPage(1);
-    document.getElementById('featured-collection')?.scrollIntoView({ behavior: 'smooth' });
   }, []);
 
+  const resetAllFilters = useCallback(() => {
+    clearFacetFilters();
+    setSort('popular');
+  }, [clearFacetFilters]);
+
+  const hasActiveFilters = Boolean(
+    topCategorySlug !== 'all' ||
+      subCategorySlug ||
+      colorFilter ||
+      sizeFilter ||
+      priceRange.min !== '' ||
+      priceRange.max !== '' ||
+      inStockOnly ||
+      discountedOnly ||
+      debouncedQuery,
+  );
+
+  const activeFilterCount =
+    (topCategorySlug !== 'all' || subCategorySlug ? 1 : 0) +
+    (colorFilter ? 1 : 0) +
+    (sizeFilter ? 1 : 0) +
+    (priceRange.min !== '' || priceRange.max !== '' ? 1 : 0) +
+    (inStockOnly ? 1 : 0) +
+    (discountedOnly ? 1 : 0);
+
+  const showHomeSections = !hasActiveFilters;
+
+  const handleHeroCategorySelect = useCallback(
+    (categorySlug: string) => {
+      clearFacetFilters();
+      setTopCategorySlug(categorySlug);
+      scrollToListing();
+    },
+    [clearFacetFilters],
+  );
+
+  const handleShopNewArrivals = () => {
+    clearFacetFilters();
+    setDiscountedOnly(false);
+    setSort('newest');
+    scrollToListing();
+  };
+
+  const handleViewAllHighlights = () => {
+    clearFacetFilters();
+    setDiscountedOnly(highlightTab === 'offers');
+    setSort(highlightTab === 'new' ? 'newest' : 'popular');
+    scrollToListing();
+  };
+
+  const handleShopFlashOffers = () => {
+    clearFacetFilters();
+    setDiscountedOnly(true);
+    setSort('popular');
+    scrollToListing();
+  };
+
   const curatedCollections = useMemo(
-    () =>
-      selectHomeCuratedCollections(catalogSnapshot, 4, (p) =>
-        getCategoryPreviewImage(p.categoryId),
-      ),
+    () => selectHomeCuratedCollections(catalogSnapshot, 4),
     [catalogSnapshot],
   );
 
@@ -315,743 +498,646 @@ export function CatalogView({
         ? curatedCollections.bestSellers
         : curatedCollections.offers;
 
-  const handleViewAllHighlights = () => {
-    setTopCategorySlug('all');
-    setSubCategorySlug('');
-    setColorFilter('');
-    setSizeFilter('');
-    setMinPriceBdt('');
-    setMaxPriceBdt('');
-    setInStockOnly(false);
-    setSearchInput('');
-    setDebouncedQuery('');
-    if (highlightTab === 'offers') {
-      setDiscountedOnly(true);
-      setSort('popular');
-    } else if (highlightTab === 'new') {
-      setDiscountedOnly(false);
-      setSort('newest');
-    } else {
-      setDiscountedOnly(false);
-      setSort('popular');
+  const recentProducts = useMemo(() => {
+    if (recentSlugs.length === 0 || catalogSnapshot.length === 0) return [];
+    const bySlug = new Map(catalogSnapshot.map((p) => [p.slug, p]));
+    return recentSlugs
+      .map((slug) => bySlug.get(slug))
+      .filter((p): p is Product => Boolean(p))
+      .slice(0, 4);
+  }, [recentSlugs, catalogSnapshot]);
+
+  const collectionMeta = useMemo(() => {
+    const sf = dict.storefront;
+    if (debouncedQuery) {
+      return {
+        eyebrow: sf.collectionEyebrow,
+        title: sf.collectionSearchTitle.replace('{query}', debouncedQuery),
+        body: sf.collectionSearchBody,
+      };
     }
-    setPage(1);
-    document.getElementById('featured-collection')?.scrollIntoView({ behavior: 'smooth' });
+    if (subCategorySlug) {
+      const cat = categories.find((c) => c.slug === subCategorySlug);
+      const name = cat ? (locale === 'bn' ? cat.nameBn : cat.nameEn) : subCategorySlug;
+      const descriptionKey = CATEGORY_DESCRIPTION_ALIASES[subCategorySlug] ?? subCategorySlug;
+      const descriptions = sf.collectionDescriptions as Record<string, string>;
+      return {
+        eyebrow: isCollectionGroupSlug(topCategorySlug)
+          ? dict.nav[topCategorySlug]
+          : sf.collectionEyebrow,
+        title: name,
+        body: descriptions[descriptionKey] ?? sf.collectionAllBody,
+      };
+    }
+    if (isCollectionGroupSlug(topCategorySlug)) {
+      const map = {
+        women: [sf.collectionWomenTitle, sf.collectionWomenBody],
+        men: [sf.collectionMenTitle, sf.collectionMenBody],
+        kids: [sf.collectionKidsTitle, sf.collectionKidsBody],
+      } as const;
+      const [title, body] = map[topCategorySlug];
+      return { eyebrow: sf.collectionEyebrow, title, body };
+    }
+    if (discountedOnly) {
+      return {
+        eyebrow: sf.collectionEyebrow,
+        title: dict.nav.sale,
+        body: sf.collectionOffersBody,
+      };
+    }
+    if (sort === 'newest') {
+      return {
+        eyebrow: sf.collectionEyebrow,
+        title: dict.nav.newArrivals,
+        body: sf.collectionNewBody,
+      };
+    }
+    return {
+      eyebrow: sf.collectionEyebrow,
+      title: sf.collectionAllTitle,
+      body: sf.collectionAllBody,
+    };
+  }, [
+    debouncedQuery,
+    subCategorySlug,
+    topCategorySlug,
+    categories,
+    locale,
+    dict,
+    discountedOnly,
+    sort,
+  ]);
+
+  const activeChips: Array<{ key: string; label: string; onRemove: () => void }> = [];
+  if (debouncedQuery) {
+    activeChips.push({
+      key: 'query',
+      label: `${dict.nav.search}: “${debouncedQuery}”`,
+      onRemove: () => setDebouncedQuery(''),
+    });
+  }
+  if (subCategorySlug) {
+    const cat = categories.find((c) => c.slug === subCategorySlug);
+    const name = cat ? (locale === 'bn' ? cat.nameBn : cat.nameEn) : subCategorySlug;
+    activeChips.push({
+      key: 'subcategory',
+      label: name,
+      onRemove: () => setSubCategorySlug(''),
+    });
+  } else if (topCategorySlug !== 'all') {
+    activeChips.push({
+      key: 'collection',
+      label: isCollectionGroupSlug(topCategorySlug) ? dict.nav[topCategorySlug] : topCategorySlug,
+      onRemove: () => {
+        setTopCategorySlug('all');
+        setSubCategorySlug('');
+      },
+    });
+  }
+  if (colorFilter) {
+    activeChips.push({
+      key: 'color',
+      label: colorFilter,
+      onRemove: () => setColorFilter(''),
+    });
+  }
+  if (sizeFilter) {
+    activeChips.push({
+      key: 'size',
+      label: `${dict.storefront.sizeFilter}: ${sizeFilter}`,
+      onRemove: () => setSizeFilter(''),
+    });
+  }
+  if (priceRange.min !== '' || priceRange.max !== '') {
+    const min = priceRange.min !== '' ? priceRange.min : '0';
+    const label =
+      priceRange.max !== ''
+        ? `${dict.storefront.filterPrice.replace(/\s*\(.*\)/, '')}: ৳${min} – ৳${priceRange.max}`
+        : `${dict.storefront.filterPrice.replace(/\s*\(.*\)/, '')}: ৳${min}+`;
+    activeChips.push({
+      key: 'price',
+      label,
+      onRemove: () => {
+        setMinPriceBdt('');
+        setMaxPriceBdt('');
+        setPriceRange({ min: '', max: '' });
+      },
+    });
+  }
+  if (inStockOnly) {
+    activeChips.push({
+      key: 'inStock',
+      label: dict.storefront.inStockOnly,
+      onRemove: () => setInStockOnly(false),
+    });
+  }
+  if (discountedOnly) {
+    activeChips.push({
+      key: 'sale',
+      label: dict.storefront.discountedOnly,
+      onRemove: () => setDiscountedOnly(false),
+    });
+  }
+
+  const filterPanelProps = {
+    categories,
+    topCategorySlug,
+    subCategorySlug,
+    colorFilter,
+    sizeFilter,
+    minPriceBdt,
+    maxPriceBdt,
+    inStockOnly,
+    discountedOnly,
+    hasActiveFilters,
+    onSelectCollection: (slug: string) => {
+      setTopCategorySlug(slug);
+      setSubCategorySlug('');
+    },
+    onSelectSubCategory: (slug: string) => setSubCategorySlug(slug),
+    onColorChange: setColorFilter,
+    onSizeChange: setSizeFilter,
+    onMinPriceChange: setMinPriceBdt,
+    onMaxPriceChange: setMaxPriceBdt,
+    onInStockOnlyChange: setInStockOnly,
+    onDiscountedOnlyChange: setDiscountedOnly,
+    onReset: resetAllFilters,
   };
 
-  const handleShopFlashOffers = () => {
-    setTopCategorySlug('all');
-    setSubCategorySlug('');
-    setColorFilter('');
-    setSizeFilter('');
-    setMinPriceBdt('');
-    setMaxPriceBdt('');
-    setInStockOnly(false);
-    setSearchInput('');
-    setDebouncedQuery('');
-    setDiscountedOnly(true);
-    setSort('popular');
-    setPage(1);
-    document.getElementById('featured-collection')?.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  const renderStockLine = (productId: string, source: Record<string, ProductStockInfo>) => {
-    const info = source[productId];
-    if (!info) return null;
-    if (info.status === 'out_of_stock') {
-      return (
-        <span className="text-[11px] font-medium text-rose-700 whitespace-nowrap">
-          {dict.storefront.outOfStock}
-        </span>
-      );
-    }
-    if (info.status === 'low_stock') {
-      return (
-        <span className="text-[11px] font-medium text-amber-700 whitespace-nowrap tabular-nums">
-          {dict.storefront.lowStock.replace('{count}', formatCount(info.available))}
-        </span>
-      );
-    }
-    return (
-      <span className="text-[11px] font-medium text-teal-700 whitespace-nowrap">
-        {dict.storefront.inStock}
-      </span>
-    );
-  };
+  const highlightTabs: ReadonlyArray<{ id: HighlightTab; label: string }> = [
+    { id: 'new', label: dict.storefront.newArrivals },
+    { id: 'best', label: dict.storefront.bestSellers },
+    { id: 'offers', label: dict.storefront.offers },
+  ];
 
   return (
-    <div className="space-y-14">
-      <HeroCarousel
-        onSelectCategory={handleHeroCategorySelect}
-        onTrackOrder={onTrackOrder}
-      />
+    <div className="pb-16 sm:pb-20 lg:pb-24">
+      {showHomeSections && (
+        <>
+          <HeroCarousel onSelectCategory={handleHeroCategorySelect} onTrackOrder={onTrackOrder} />
+          <ShopByCategory onSelectCategory={handleHeroCategorySelect} />
 
-      {!hasActiveFilters && <FlashSaleStrip onShopOffers={handleShopFlashOffers} />}
+          {activeHighlightProducts.length > 0 && (
+            <section aria-labelledby="home-highlights-heading" className="site-container pt-16 sm:pt-20 lg:pt-24">
+              <div className="flex flex-col gap-6 border-b border-ink/10 pb-1 lg:flex-row lg:items-end lg:justify-between">
+                <div className="max-w-2xl space-y-2.5">
+                  <p className="storefront-eyebrow text-wine">
+                    {dict.storefront.highlightsEyebrow}
+                  </p>
+                  <h2
+                    id="home-highlights-heading"
+                    className="font-display text-4xl font-medium leading-[1.05] tracking-tight text-ink sm:text-5xl [text-wrap:balance]"
+                  >
+                    {dict.storefront.highlightsTitle}
+                  </h2>
+                  <p className="max-w-lg text-sm leading-relaxed text-stone-600">
+                    {dict.storefront.highlightsSubtitle}
+                  </p>
+                </div>
 
-      {!hasActiveFilters && activeHighlightProducts.length > 0 && (
-        <section aria-labelledby="home-highlights-heading" className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-4">
-            <h2 id="home-highlights-heading" className="text-xl font-semibold text-stone-900">
-              {dict.storefront.highlightsTitle}
-            </h2>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <div
-                role="tablist"
-                aria-label={dict.storefront.highlightsTitle}
-                className="flex items-center gap-1 bg-stone-100 p-1 rounded-lg"
-              >
-                {(
-                  [
-                    { id: 'new', label: dict.storefront.newArrivals },
-                    { id: 'best', label: dict.storefront.bestSellers },
-                    { id: 'offers', label: dict.storefront.offers },
-                  ] as const
-                ).map((tab) => {
-                  const selected = highlightTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={selected}
-                      onClick={() => setHighlightTab(tab.id)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        selected
-                          ? 'bg-white text-stone-900 shadow-sm'
-                          : 'text-stone-600 hover:text-stone-900'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
+                <div className="flex max-w-full items-center gap-5">
+                  <div
+                    role="tablist"
+                    aria-label={dict.storefront.highlightsTitle}
+                    className="no-scrollbar flex max-w-full items-center gap-6 overflow-x-auto"
+                  >
+                    {highlightTabs.map((tab) => {
+                      const selected = highlightTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={selected}
+                          onClick={() => setHighlightTab(tab.id)}
+                          className={`shrink-0 whitespace-nowrap border-b-2 pb-4 text-[11px] font-semibold uppercase tracking-[0.16em] transition-colors cursor-pointer ${
+                            selected
+                              ? 'border-ink text-ink'
+                              : 'border-transparent text-stone-500 hover:text-ink'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleViewAllHighlights}
+                    className="hidden shrink-0 items-center gap-1 pb-4 text-[11px] font-semibold uppercase tracking-[0.16em] text-wine transition-colors hover:text-ink cursor-pointer sm:inline-flex"
+                  >
+                    {dict.storefront.viewAll}
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleViewAllHighlights}
-                className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {dict.storefront.viewAll}
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+              <div className="mt-9 grid grid-cols-2 gap-x-3 gap-y-9 sm:gap-x-5 lg:grid-cols-4">
+                {activeHighlightProducts.map((product, index) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    stockInfo={snapshotStock[product.id]}
+                    onOpenProduct={onSelectProduct}
+                    onQuickView={setQuickViewSlug}
+                    priority={index < 2}
+                  />
+                ))}
+              </div>
+
+              <div className="mt-9 flex justify-center sm:hidden">
+                <button
+                  type="button"
+                  onClick={handleViewAllHighlights}
+                  className="inline-flex items-center gap-2 border border-ink/20 px-6 py-3 text-[11px] font-semibold uppercase tracking-[0.16em] text-ink transition-colors hover:border-ink hover:bg-ink hover:text-ivory cursor-pointer"
+                >
+                  {dict.storefront.viewAll}
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </section>
+          )}
+
+          <div className="pt-16 sm:pt-20 lg:pt-24">
+            <EditorialCampaign
+              onShopNew={handleShopNewArrivals}
+              onViewLookbook={() =>
+                document
+                  .getElementById('lookbook-heading')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              }
+            />
           </div>
 
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            {activeHighlightProducts.map((product) => {
-              const displayPrice = product.discountPricePoisha ?? product.basePricePoisha;
-              const discountPct = getDiscountPercent(
-                product.basePricePoisha,
-                product.discountPricePoisha,
-              );
-              const imgSrc = getCategoryPreviewImage(product.categoryId);
-              const saved = isWishlisted(product.id);
-              return (
-                <article
-                  key={product.id}
-                  className="group bg-white border border-stone-200 rounded-xl overflow-hidden transition-transform duration-200 hover:-translate-y-0.5 flex flex-col"
-                >
-                  <div className="relative aspect-[4/3] bg-stone-100 overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => onSelectProduct(product.slug)}
-                      className="w-full h-full block cursor-pointer text-left"
-                    >
-                      <ProductImageFrame
-                        src={imgSrc}
-                        alt={locale === 'bn' ? product.nameBn : product.nameEn}
-                        className="transition-transform duration-300 group-hover:scale-[1.02]"
-                      />
-                    </button>
-                    {discountPct !== null && (
-                      <span className="absolute top-2.5 left-2.5 px-2 py-0.5 text-[11px] font-semibold bg-amber-600 text-white rounded tabular-nums">
-                        -{formatCount(discountPct)}%
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => toggleWishlist(product.id)}
-                      aria-label={
-                        saved ? dict.storefront.removeFromWishlist : dict.storefront.saveToWishlist
-                      }
-                      aria-pressed={saved}
-                      className={`absolute top-2.5 right-2.5 p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                        saved
-                          ? 'bg-rose-600 border-rose-600 text-white'
-                          : 'bg-white/95 border-stone-200 text-stone-700 hover:text-rose-600'
-                      }`}
-                    >
-                      <Heart className={`w-3.5 h-3.5 ${saved ? 'fill-current' : ''}`} />
-                    </button>
-                  </div>
-                  <div className="p-3.5 space-y-1.5 flex-1 flex flex-col justify-between">
-                    <button
-                      type="button"
-                      onClick={() => onSelectProduct(product.slug)}
-                      className="space-y-1 text-left w-full cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-stone-500 truncate">{product.brand}</span>
-                        {renderStockLine(product.id, snapshotStock)}
-                      </div>
-                      <h3 className="text-sm font-semibold text-stone-900 line-clamp-1 group-hover:text-teal-700 transition-colors">
-                        {locale === 'bn' ? product.nameBn : product.nameEn}
-                      </h3>
-                    </button>
-                    <div className="flex items-center justify-between gap-2 pt-1 tabular-nums">
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="text-sm font-semibold text-stone-900">
-                          {formatPrice(displayPrice)}
-                        </span>
-                        {product.discountPricePoisha !== null && (
-                          <span className="text-[11px] text-stone-400 line-through">
-                            {formatPrice(product.basePricePoisha)}
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setQuickViewSlug(product.slug)}
-                        aria-label={`${dict.actions.quickView}: ${locale === 'bn' ? product.nameBn : product.nameEn}`}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-stone-50 border border-stone-200 hover:border-teal-700 hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <ShoppingBag className="w-3 h-3" />
-                        {dict.actions.quickView}
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </section>
+          <FlashSaleStrip onShopOffers={handleShopFlashOffers} />
+
+          <LookbookEdits onSelectCategory={handleHeroCategorySelect} />
+        </>
       )}
 
-      <section id="featured-collection" className="space-y-6">
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-stone-200 pb-4">
-          <div className="space-y-1">
-            <h2 className="text-xl font-semibold text-stone-900">
-              {dict.storefront.featuredTitle}
+      {/* ---------------------------------------------------------------- */}
+      {/* Product listing with sidebar filters and infinite scroll          */}
+      {/* ---------------------------------------------------------------- */}
+      <section
+        id="featured-collection"
+        aria-labelledby="collection-heading"
+        className={`site-container scroll-mt-24 lg:scroll-mt-28 ${
+          showHomeSections ? 'pt-16 sm:pt-20 lg:pt-24' : 'pt-8 sm:pt-10 lg:pt-12'
+        }`}
+      >
+        <div className="flex flex-col gap-6 border-b border-ink/10 pb-6 lg:flex-row lg:items-end lg:justify-between">
+          <div className="max-w-2xl space-y-2.5">
+            <p className="storefront-eyebrow text-wine">{collectionMeta.eyebrow}</p>
+            <h2
+              id="collection-heading"
+              className="font-display text-4xl font-medium leading-[1.05] tracking-tight text-ink sm:text-5xl [text-wrap:balance]"
+            >
+              {collectionMeta.title}
             </h2>
-            <p className="text-xs text-stone-500 tabular-nums">
-              {formatCount(totalProducts)}{' '}
-              {locale === 'bn' ? 'টি পণ্য পাওয়া গেছে' : 'products across 3 outlets'}
+            <p className="max-w-xl text-sm leading-relaxed text-stone-600">
+              {collectionMeta.body}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <div ref={searchBoxRef} className="relative">
-              <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                aria-label="Search catalog"
-                value={searchInput}
-                onFocus={() => setShowSuggestions(true)}
-                onChange={(e) => {
-                  setSearchInput(e.target.value);
-                  setShowSuggestions(true);
-                }}
-                placeholder={dict.storefront.searchPlaceholder}
-                className="pl-9 pr-3 py-2 text-sm bg-white border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700 w-64"
-              />
-              {showSuggestions && suggestions.length > 0 && (
-                <div
-                  role="listbox"
-                  aria-label={dict.storefront.suggestionsTitle}
-                  className="absolute right-0 mt-1.5 w-80 bg-white border border-stone-200 rounded-xl shadow-lg z-30 overflow-hidden"
-                >
-                  <div className="px-3 py-2 border-b border-stone-100 text-[11px] font-medium text-stone-500">
-                    {suggestionsFuzzy
-                      ? `${dict.storefront.suggestionsFuzzyTitle} "${searchInput.trim()}"`
-                      : dict.storefront.suggestionsTitle}
-                  </div>
-                  {suggestions.map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => {
-                        setShowSuggestions(false);
-                        onSelectProduct(s.slug);
-                      }}
-                      className="w-full px-3 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-stone-900 truncate">
-                          {locale === 'bn' ? s.nameBn : s.nameEn}
-                        </p>
-                        <p className="text-[11px] text-stone-500 truncate">
-                          {s.brand} · {s.fabric}
-                        </p>
-                      </div>
-                      <span className="text-xs font-semibold text-teal-700 tabular-nums shrink-0">
-                        {formatPrice(s.discountPricePoisha ?? s.basePricePoisha)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            {!initialLoading && !initialError && (
+              <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-stone-500 tabular-nums">
+                {dict.storefront.productsCount.replace('{count}', formatCount(totalProducts))}
+              </span>
+            )}
 
-            <div className="flex items-center gap-2">
+            <div className="relative">
               <label htmlFor="catalog-sort" className="sr-only">
                 {dict.storefront.sortLabel}
               </label>
               <select
                 id="catalog-sort"
                 value={sort}
-                onChange={(e) => {
-                  setSort(e.target.value as typeof sort);
-                  setPage(1);
-                }}
-                className="px-3 py-2 text-xs font-medium bg-white border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700 cursor-pointer"
+                onChange={(e) => setSort(e.target.value as CatalogSort)}
+                className="h-10 appearance-none border border-ink/15 bg-transparent pl-3.5 pr-9 text-xs font-medium text-ink transition-colors hover:border-ink/50 focus:border-ink focus:outline-none cursor-pointer"
               >
                 <option value="popular">{dict.storefront.sortPopular}</option>
                 <option value="newest">{dict.storefront.sortNewest}</option>
                 <option value="price_asc">{dict.storefront.sortPriceAsc}</option>
                 <option value="price_desc">{dict.storefront.sortPriceDesc}</option>
               </select>
+              <ChevronDown
+                className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-stone-500"
+                aria-hidden="true"
+              />
             </div>
 
             <button
               type="button"
-              onClick={() => setFiltersExpanded((v) => !v)}
-              aria-expanded={filtersExpanded}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-stone-300 hover:border-stone-400 rounded-lg transition-colors cursor-pointer"
+              onClick={() => setFilterDrawerOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={filterDrawerOpen}
+              className="inline-flex h-10 items-center gap-2 border border-ink/15 px-4 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink transition-colors hover:border-ink hover:bg-ink hover:text-ivory cursor-pointer lg:hidden"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              {locale === 'bn' ? 'ফিল্টার' : 'Filters'}
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              {dict.storefront.filterTitle}
+              {activeFilterCount > 0 && (
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-wine px-1 text-[10px] font-semibold text-white tabular-nums">
+                  {formatCount(activeFilterCount)}
+                </span>
+              )}
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-lg overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => {
-                setTopCategorySlug('all');
-                setSubCategorySlug('');
-                setPage(1);
-              }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                topCategorySlug === 'all' && !subCategorySlug
-                  ? 'bg-white text-stone-900 shadow-sm'
-                  : 'text-stone-600 hover:text-stone-900'
-              }`}
-            >
-              {dict.storefront.allCategories}
-            </button>
-            {topCategories.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => {
-                  setTopCategorySlug(cat.slug);
-                  setSubCategorySlug('');
-                  setPage(1);
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  topCategorySlug === cat.slug
-                    ? 'bg-white text-stone-900 shadow-sm'
-                    : 'text-stone-600 hover:text-stone-900'
-                }`}
-              >
-                {locale === 'bn' ? cat.nameBn : cat.nameEn}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4 text-xs">
-            <label className="inline-flex items-center gap-2 text-stone-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={inStockOnly}
-                onChange={(e) => {
-                  setInStockOnly(e.target.checked);
-                  setPage(1);
-                }}
-                className="rounded border-stone-300 text-teal-700 focus:ring-teal-700"
-              />
-              {dict.storefront.inStockOnly}
-            </label>
-
-            <label className="inline-flex items-center gap-2 text-stone-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={discountedOnly}
-                onChange={(e) => {
-                  setDiscountedOnly(e.target.checked);
-                  setPage(1);
-                }}
-                className="rounded border-stone-300 text-teal-700 focus:ring-teal-700"
-              />
-              {dict.storefront.discountedOnly}
-            </label>
-
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={resetAllFilters}
-                className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-                {dict.actions.resetFilters}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {filtersExpanded && (
-          <div className="bg-white border border-stone-200 rounded-xl p-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-            <div className="space-y-1">
-              <label htmlFor="filter-subcat" className="block text-xs font-medium text-stone-600">
-                {dict.storefront.subCategory}
-              </label>
-              <select
-                id="filter-subcat"
-                value={subCategorySlug}
-                onChange={(e) => {
-                  setSubCategorySlug(e.target.value);
-                  setPage(1);
-                }}
-                className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
-              >
-                <option value="">{dict.storefront.allSubCategories}</option>
-                {subCategories.map((sc) => (
-                  <option key={sc.id} value={sc.slug}>
-                    {locale === 'bn' ? sc.nameBn : sc.nameEn}
-                  </option>
-                ))}
-              </select>
+        <div className="mt-8 grid gap-x-8 gap-y-6 lg:grid-cols-[250px_minmax(0,1fr)] xl:grid-cols-[270px_minmax(0,1fr)]">
+          <aside className="hidden lg:block" aria-label={dict.storefront.filterTitle}>
+            <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pr-2">
+              <CatalogFilters {...filterPanelProps} />
             </div>
+          </aside>
 
-            <div className="space-y-1">
-              <label htmlFor="filter-color" className="block text-xs font-medium text-stone-600">
-                {dict.storefront.colorFilter}
-              </label>
-              <select
-                id="filter-color"
-                value={colorFilter}
-                onChange={(e) => {
-                  setColorFilter(e.target.value);
-                  setPage(1);
-                }}
-                className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
-              >
-                <option value="">{dict.storefront.allColors}</option>
-                {CATALOG_COLOR_FILTERS.map((c) => (
-                  <option key={c.name} value={c.name}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="filter-size" className="block text-xs font-medium text-stone-600">
-                {dict.storefront.sizeFilter}
-              </label>
-              <select
-                id="filter-size"
-                value={sizeFilter}
-                onChange={(e) => {
-                  setSizeFilter(e.target.value);
-                  setPage(1);
-                }}
-                className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
-              >
-                <option value="">{dict.storefront.allSizes}</option>
-                {CATALOG_SIZE_FILTERS.map((sz) => (
-                  <option key={sz} value={sz}>
-                    {sz}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="filter-min-price" className="block text-xs font-medium text-stone-600">
-                {dict.storefront.minPrice}
-              </label>
-              <input
-                id="filter-min-price"
-                type="number"
-                min={0}
-                value={minPriceBdt}
-                onChange={(e) => {
-                  setMinPriceBdt(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="500"
-                className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-700"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="filter-max-price" className="block text-xs font-medium text-stone-600">
-                {dict.storefront.maxPrice}
-              </label>
-              <input
-                id="filter-max-price"
-                type="number"
-                min={0}
-                value={maxPriceBdt}
-                onChange={(e) => {
-                  setMaxPriceBdt(e.target.value);
-                  setPage(1);
-                }}
-                placeholder="9000"
-                className="w-full px-3 py-2 text-xs bg-white border border-stone-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-700"
-              />
-            </div>
-          </div>
-        )}
-
-        {loadError && (
-          <ErrorBanner
-            title={dict.storefront.loadErrorTitle}
-            body={loadError}
-            onRetry={() => void loadCatalog()}
-            retryLabel={dict.actions.retry}
-          />
-        )}
-
-        {loading && !loadError && <CatalogSkeletonGrid count={6} />}
-
-        {!loading && !loadError && fuzzyMatched && debouncedQuery && (
-          <p className="text-xs text-stone-600">
-            {dict.storefront.fuzzyNotice.replace('{query}', debouncedQuery)}
-          </p>
-        )}
-
-        {!loading && !loadError && products.length === 0 && (
-          <EmptyState
-            title={
-              debouncedQuery
-                ? dict.storefront.emptySearchTitle.replace('{query}', debouncedQuery)
-                : dict.storefront.emptyProducts
-            }
-            body={
-              debouncedQuery
-                ? dict.storefront.emptySearchBody
-                : locale === 'bn'
-                  ? 'অন্য ক্যাটাগরি বা কীওয়ার্ড দিয়ে চেষ্টা করুন।'
-                  : 'Try adjusting your filters or clearing your search query.'
-            }
-            action={
-              <button
-                type="button"
-                onClick={resetAllFilters}
-                className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
-              >
-                {dict.actions.resetFilters}
-              </button>
-            }
-          />
-        )}
-
-        {!loading && !loadError && products.length > 0 && (
-          <>
-            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {products.map((product) => {
-                const displayPrice = product.discountPricePoisha ?? product.basePricePoisha;
-                const discountPct = getDiscountPercent(
-                  product.basePricePoisha,
-                  product.discountPricePoisha,
-                );
-                const imgSrc = getCategoryPreviewImage(product.categoryId);
-                const saved = isWishlisted(product.id);
-                return (
-                  <article
-                    key={product.id}
-                    className="group bg-white border border-stone-200 rounded-xl overflow-hidden transition-transform duration-200 hover:-translate-y-0.5 flex flex-col"
-                  >
-                    <div className="relative aspect-[4/3] bg-stone-100 overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => onSelectProduct(product.slug)}
-                        className="w-full h-full block cursor-pointer text-left"
-                      >
-                        <ProductImageFrame
-                          src={imgSrc}
-                          alt={locale === 'bn' ? product.nameBn : product.nameEn}
-                          className="transition-transform duration-300 group-hover:scale-[1.02]"
-                        />
-                      </button>
-
-                      {discountPct !== null && (
-                        <span className="absolute top-3 left-3 px-2 py-0.5 text-[11px] font-semibold bg-amber-600 text-white rounded tabular-nums">
-                          -{formatCount(discountPct)}%
-                        </span>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => toggleWishlist(product.id)}
-                        aria-label={
-                          saved ? dict.storefront.removeFromWishlist : dict.storefront.saveToWishlist
-                        }
-                        aria-pressed={saved}
-                        className={`absolute top-3 right-3 p-2 rounded-lg border transition-colors cursor-pointer ${
-                          saved
-                            ? 'bg-rose-600 border-rose-600 text-white'
-                            : 'bg-white/95 border-stone-200 text-stone-700 hover:text-rose-600'
-                        }`}
-                      >
-                        <Heart className={`w-4 h-4 ${saved ? 'fill-current' : ''}`} />
-                      </button>
-                    </div>
-
-                      <div className="p-4 space-y-1.5 flex-1 flex flex-col justify-between">
-                        <button
-                          type="button"
-                          onClick={() => onSelectProduct(product.slug)}
-                          className="space-y-1 text-left w-full cursor-pointer"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="text-stone-500 truncate">
-                              {product.brand} · {product.fabric}
-                            </span>
-                            {renderStockLine(product.id, stockByProduct)}
-                          </div>
-                          <h3 className="text-base font-semibold text-stone-900 line-clamp-1 group-hover:text-teal-700 transition-colors">
-                            {locale === 'bn' ? product.nameBn : product.nameEn}
-                          </h3>
-                        </button>
-
-                        <div className="flex items-center justify-between gap-2 pt-2 tabular-nums">
-                          <div className="flex items-baseline gap-2">
-                            <span className="text-sm font-semibold text-stone-900">
-                              {formatPrice(displayPrice)}
-                            </span>
-                            {product.discountPricePoisha !== null && (
-                              <span className="text-xs text-stone-400 line-through">
-                                {formatPrice(product.basePricePoisha)}
-                              </span>
-                            )}
-                            <span className="text-xs text-stone-500">★ {product.rating.toFixed(1)}</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => setQuickViewSlug(product.slug)}
-                            aria-label={`${dict.actions.quickView}: ${locale === 'bn' ? product.nameBn : product.nameEn}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-stone-50 border border-stone-200 hover:border-teal-700 hover:bg-teal-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                          >
-                            <ShoppingBag className="w-3 h-3" />
-                            {dict.actions.quickView}
-                          </button>
-                        </div>
-                      </div>
-                    </article>
-                );
-              })}
-            </div>
-
-            {totalPages > 1 && (
-              <div className="flex items-center justify-between border-t border-stone-200 pt-5">
-                <p className="text-xs text-stone-500 tabular-nums">
-                  {dict.storefront.pageOf
-                    .replace('{page}', formatCount(page))
-                    .replace('{total}', formatCount(totalPages))}
-                </p>
-                <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            {activeChips.length > 0 && (
+              <div className="mb-6 flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-stone-500">
+                  {dict.storefront.activeFilters}:
+                </span>
+                {activeChips.map((chip) => (
                   <button
+                    key={chip.key}
                     type="button"
-                    disabled={page <= 1}
-                    onClick={() => handlePageChange(page - 1)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-stone-300 rounded-lg disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed hover:border-stone-400"
+                    onClick={chip.onRemove}
+                    className="inline-flex items-center gap-1.5 border border-ink/15 bg-white/60 py-1 pl-3 pr-2 text-[11px] font-medium text-ink transition-colors hover:border-ink cursor-pointer"
                   >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                    {dict.storefront.prevPage}
+                    {chip.label}
+                    <X className="h-3 w-3 text-stone-500" aria-hidden="true" />
+                    <span className="sr-only">{dict.storefront.removeFilter}</span>
                   </button>
-                  {Array.from({ length: totalPages }).map((_, idx) => {
-                    const pNum = idx + 1;
-                    return (
-                      <button
-                        key={pNum}
-                        type="button"
-                        onClick={() => handlePageChange(pNum)}
-                        aria-current={page === pNum ? 'page' : undefined}
-                        className={`w-8 h-8 text-xs font-medium rounded-lg border tabular-nums cursor-pointer ${
-                          page === pNum
-                            ? 'bg-teal-700 border-teal-700 text-white'
-                            : 'bg-white border-stone-300 text-stone-700 hover:border-stone-400'
-                        }`}
-                      >
-                        {formatCount(pNum)}
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    disabled={page >= totalPages}
-                    onClick={() => handlePageChange(page + 1)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-stone-300 rounded-lg disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed hover:border-stone-400"
-                  >
-                    {dict.storefront.nextPage}
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                ))}
               </div>
             )}
-          </>
-        )}
+
+            {initialError && (
+              <ErrorBanner
+                title={dict.storefront.loadErrorTitle}
+                body={initialError}
+                onRetry={() => void runInitialLoad(listParams)}
+                retryLabel={dict.actions.retry}
+              />
+            )}
+
+            {initialLoading && !initialError && <CatalogSkeletonGrid count={8} />}
+
+            {!initialLoading && !initialError && fuzzyMatched && debouncedQuery && (
+              <p className="mb-5 text-xs text-stone-600" role="status">
+                {dict.storefront.fuzzyNotice.replace('{query}', debouncedQuery)}
+              </p>
+            )}
+
+            {!initialLoading && !initialError && products.length === 0 && (
+              <EmptyState
+                title={
+                  debouncedQuery
+                    ? dict.storefront.emptySearchTitle.replace('{query}', debouncedQuery)
+                    : dict.storefront.emptyProducts
+                }
+                body={
+                  debouncedQuery
+                    ? dict.storefront.emptySearchBody
+                    : locale === 'bn'
+                      ? 'অন্য ক্যাটাগরি বা কীওয়ার্ড দিয়ে চেষ্টা করুন।'
+                      : 'Try adjusting your filters or clearing your search query.'
+                }
+                action={
+                  <button
+                    type="button"
+                    onClick={resetAllFilters}
+                    className="inline-flex items-center gap-2 bg-ink px-5 py-2.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-ivory transition-colors hover:bg-wine cursor-pointer"
+                  >
+                    {dict.actions.resetFilters}
+                  </button>
+                }
+              />
+            )}
+
+            {!initialError && products.length > 0 && (
+              <>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-9 sm:gap-x-5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+                  {products.map((product) => (
+                    <ProductCard
+                      key={product.id}
+                      product={product}
+                      stockInfo={stockByProduct[product.id]}
+                      onOpenProduct={onSelectProduct}
+                      onQuickView={setQuickViewSlug}
+                    />
+                  ))}
+                </div>
+
+                {/* Infinite scroll sentinel + states */}
+                {hasMore && !initialLoading && (
+                  <div ref={sentinelRef} aria-hidden="true" className="h-px w-full" />
+                )}
+
+                {loadMoreError && (
+                  <div
+                    role="alert"
+                    className="mt-10 flex flex-col items-center gap-3 border border-rose-200 bg-rose-50/70 px-6 py-7 text-center"
+                  >
+                    <p className="text-sm font-semibold text-rose-900">
+                      {dict.storefront.infiniteErrorTitle}
+                    </p>
+                    <p className="max-w-md text-xs leading-relaxed text-rose-700">
+                      {dict.storefront.infiniteErrorBody}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={retryLoadMore}
+                      className="mt-1 inline-flex items-center gap-2 bg-ink px-5 py-2.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-ivory transition-colors hover:bg-wine cursor-pointer"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      {dict.storefront.infiniteRetry}
+                    </button>
+                  </div>
+                )}
+
+                {loadingMore && !loadMoreError && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="mt-10 flex items-center justify-center gap-2.5 text-xs text-stone-500"
+                  >
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <span>{dict.storefront.infiniteLoadingMore}</span>
+                  </div>
+                )}
+
+                {!loadingMore && !hasMore && !loadMoreError && !initialLoading && (
+                  <p className="mt-12 flex items-center gap-4 text-[11px] uppercase tracking-[0.16em] text-stone-500">
+                    <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                    <span className="text-center">
+                      {dict.storefront.infiniteEnd.replace(
+                        '{count}',
+                        formatCount(products.length),
+                      )}
+                    </span>
+                    <span aria-hidden="true" className="h-px flex-1 bg-ink/10" />
+                  </p>
+                )}
+
+                {hasMore &&
+                  !loadingMore &&
+                  !loadMoreError &&
+                  !supportsIntersectionObserver && (
+                    <div className="mt-10 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => void loadMore()}
+                        className="inline-flex items-center gap-2 border border-ink/20 px-6 py-3 text-[11px] font-semibold uppercase tracking-[0.16em] text-ink transition-colors hover:border-ink hover:bg-ink hover:text-ivory cursor-pointer"
+                      >
+                        {dict.storefront.loadMoreButton}
+                      </button>
+                    </div>
+                  )}
+              </>
+            )}
+          </div>
+        </div>
       </section>
 
-      {recentProducts.length > 0 && (
-        <section className="space-y-4">
-          <h2 className="text-xl font-semibold text-stone-900">
-            {dict.storefront.recentlyViewed}
-          </h2>
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+      {showHomeSections && recentProducts.length > 0 && (
+        <section
+          aria-labelledby="recently-viewed-heading"
+          className="site-container pt-16 sm:pt-20 lg:pt-24"
+        >
+          <div className="flex items-end justify-between gap-4 border-b border-ink/10 pb-5">
+            <h2
+              id="recently-viewed-heading"
+              className="font-display text-3xl font-medium tracking-tight text-ink sm:text-4xl"
+            >
+              {dict.storefront.recentlyViewed}
+            </h2>
+          </div>
+          <div className="mt-8 grid grid-cols-2 gap-x-3 gap-y-9 sm:gap-x-5 lg:grid-cols-4">
             {recentProducts.map((item) => (
-              <button
+              <ProductCard
                 key={item.id}
-                type="button"
-                onClick={() => onSelectProduct(item.slug)}
-                className="bg-white border border-stone-200 rounded-xl overflow-hidden text-left hover:border-stone-300 transition-colors cursor-pointer"
-              >
-                <div className="aspect-[4/3] bg-stone-100">
-                  <ProductImageFrame
-                    src={getCategoryPreviewImage(item.categoryId)}
-                    alt={locale === 'bn' ? item.nameBn : item.nameEn}
-                  />
-                </div>
-                <div className="p-3.5 space-y-1">
-                  <p className="text-sm font-semibold text-stone-900 truncate">
-                    {locale === 'bn' ? item.nameBn : item.nameEn}
-                  </p>
-                  <p className="text-xs font-medium text-teal-700 tabular-nums">
-                    {formatPrice(item.discountPricePoisha ?? item.basePricePoisha)}
-                  </p>
-                </div>
-              </button>
+                product={item}
+                stockInfo={snapshotStock[item.id]}
+                onOpenProduct={onSelectProduct}
+                onQuickView={setQuickViewSlug}
+              />
             ))}
           </div>
         </section>
       )}
 
-      <section className="space-y-5">
-        <h2 className="text-xl font-semibold text-stone-900">{dict.storefront.outletsTitle}</h2>
-        <div className="grid gap-6 md:grid-cols-3">
-          {outlets.map((outlet) => (
-            <div key={outlet.id} className="bg-white border border-stone-200 rounded-xl p-5 space-y-2">
-              <p className="text-xs font-mono text-teal-700">
-                {outlet.district} · {outlet.code}
-              </p>
-              <h3 className="text-base font-semibold text-stone-900">
-                {locale === 'bn' ? outlet.nameBn : outlet.nameEn}
-              </h3>
-              <p className="text-xs text-stone-600 leading-relaxed">{outlet.address}</p>
-              <p className="text-xs text-stone-500 pt-1">
-                {outlet.hours} · <span className="font-mono">{outlet.phone}</span>
-              </p>
+      {/* Outlets */}
+      <section aria-labelledby="outlets-heading" className="mt-16 bg-sand py-14 sm:mt-20 sm:py-20">
+        <div className="site-container">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div className="max-w-2xl space-y-2.5">
+              <p className="storefront-eyebrow text-wine">{dict.storefront.outletsEyebrow}</p>
+              <h2
+                id="outlets-heading"
+                className="font-display text-4xl font-medium leading-[1.05] tracking-tight text-ink sm:text-5xl [text-wrap:balance]"
+              >
+                {dict.storefront.outletsTitle}
+              </h2>
             </div>
-          ))}
+            <p className="max-w-md text-sm leading-relaxed text-stone-600">
+              {dict.storefront.outletsSubtitle}
+            </p>
+          </div>
+
+          <div className="mt-9 grid gap-4 md:grid-cols-3 lg:mt-12 lg:gap-6">
+            {outlets.map((outlet, index) => (
+              <article
+                key={outlet.id}
+                className="flex flex-col border border-ink/10 bg-ivory p-6 sm:p-7"
+              >
+                <div className="flex items-center justify-between gap-3 text-[10px] font-medium uppercase tracking-[0.2em] text-wine">
+                  <span className="tabular-nums">{String(index + 1).padStart(2, '0')}</span>
+                  <span className="font-mono tracking-normal normal-case text-stone-500">
+                    {outlet.code}
+                  </span>
+                </div>
+                <h3 className="mt-4 font-display text-2xl leading-tight text-ink sm:text-[1.75rem]">
+                  {locale === 'bn' ? outlet.nameBn : outlet.nameEn}
+                </h3>
+                <p className="mt-3 text-[13px] leading-relaxed text-stone-600">{outlet.address}</p>
+                <div className="mt-auto space-y-1.5 border-t border-ink/10 pt-5 text-[11px] text-stone-500">
+                  <p className="flex items-center justify-between gap-2">
+                    <span>{outlet.district}</span>
+                    <span className="text-right">{outlet.hours}</span>
+                  </p>
+                  <a
+                    href={`tel:${outlet.phone}`}
+                    className="block font-mono text-xs text-ink transition-colors hover:text-wine"
+                  >
+                    {outlet.phone}
+                  </a>
+                </div>
+              </article>
+            ))}
+          </div>
         </div>
       </section>
+
+      {/* Mobile filter drawer */}
+      {filterDrawerOpen && (
+        <div
+          id="catalog-filter-drawer"
+          role="dialog"
+          aria-modal="true"
+          aria-label={dict.storefront.filterAndSort}
+          className="fixed inset-0 z-50 flex justify-end lg:hidden"
+        >
+          <div
+            className="fixed inset-0 bg-ink/50 backdrop-blur-[2px]"
+            onClick={closeFilterDrawer}
+            aria-hidden="true"
+          />
+          <aside className="relative z-10 flex h-full w-[90%] max-w-sm flex-col bg-ivory shadow-2xl">
+            <div className="flex items-center justify-between border-b border-ink/10 px-5 py-4">
+              <span className="font-display text-2xl font-medium text-ink">
+                {dict.storefront.filterAndSort}
+              </span>
+              <button
+                type="button"
+                onClick={closeFilterDrawer}
+                aria-label={dict.storefront.filterClose}
+                className="-mr-1 flex h-9 w-9 items-center justify-center text-stone-600 transition-colors hover:text-ink cursor-pointer"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-6">
+              <CatalogFilters {...filterPanelProps} />
+            </div>
+
+            <div className="flex items-center gap-3 border-t border-ink/10 bg-ivory px-5 py-4">
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="shrink-0 border border-ink/15 px-4 py-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink transition-colors hover:border-ink cursor-pointer"
+              >
+                {dict.actions.resetFilters}
+              </button>
+              <button
+                type="button"
+                onClick={closeFilterDrawer}
+                className="flex-1 bg-ink px-5 py-3 text-[11px] font-semibold uppercase tracking-[0.16em] text-ivory transition-colors hover:bg-wine cursor-pointer"
+              >
+                {initialLoading || initialError
+                  ? dict.storefront.filterApply
+                  : dict.storefront.filterShowCount.replace(
+                      '{count}',
+                      formatCount(totalProducts),
+                    )}
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
       <QuickViewModal
         slug={quickViewSlug}
         onClose={() => setQuickViewSlug(null)}

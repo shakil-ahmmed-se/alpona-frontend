@@ -30,7 +30,7 @@ import {
   ProductImageFrame,
 } from '../../shared/ui/Primitives';
 import { useCart } from '../cart/CartContext';
-import { getCategoryPreviewImage, getOnPersonFitImage } from './productPreview';
+import { getCategoryPreviewImage, getProductCardImages } from './productPreview';
 import {
   buildProductGallerySlides,
   computeProductSpecs,
@@ -364,15 +364,17 @@ export function ProductDetailView({
   const wishlisted = isWishlisted(product.id);
   const productName = locale === 'bn' ? product.nameBn : product.nameEn;
 
-  const primaryImageUrl =
-    activeColorOption?.images[0]?.url ?? getCategoryPreviewImage(product.categoryId);
-  const secondaryImageUrl = activeColorOption?.images[1]?.url ?? null;
+  // Prefer the curated local editorial imagery so the product story stays
+  // consistent across mock/API modes and never falls back to broken remote art.
+  const galleryImages = getProductCardImages(product.categoryId, product.id);
+  const primaryImageUrl = galleryImages.primary;
+  const onPersonImageUrl = galleryImages.secondary;
 
   const gallerySlides = buildProductGallerySlides({
     primaryImageUrl,
-    onPersonImageUrl: getOnPersonFitImage(product.categoryId),
+    onPersonImageUrl,
     atelierImageUrl: HERO_BANNER_IMAGE,
-    secondaryImageUrl,
+    secondaryImageUrl: null,
   });
 
   const parentCategory = category.parentId

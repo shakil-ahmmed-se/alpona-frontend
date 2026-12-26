@@ -141,9 +141,16 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
     };
   }
 
-  if (pathMatch === 'wishlist' || pathMatch === 'checkout' || pathMatch === 'track' || pathMatch === 'auth' || pathMatch === 'backoffice') {
+  const normalizedTopLevel = pathMatch === 'track-order' ? 'track' : pathMatch;
+  if (
+    normalizedTopLevel === 'wishlist' ||
+    normalizedTopLevel === 'checkout' ||
+    normalizedTopLevel === 'track' ||
+    normalizedTopLevel === 'auth' ||
+    normalizedTopLevel === 'backoffice'
+  ) {
     return {
-      route: pathMatch,
+      route: normalizedTopLevel,
       productSlug: null,
       color: null,
       size: null,

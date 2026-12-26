@@ -144,6 +144,8 @@ export interface Product {
   discountPricePoisha: Poisha | null;
   rating: number;
   tags: string[];
+  /** Optional list of available sizes, populated by catalog listing responses. */
+  sizes?: string[];
   isPublished: boolean;
   createdAt: string;
 }

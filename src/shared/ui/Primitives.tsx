@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { AlertCircle, Lock, RefreshCw, Shirt } from 'lucide-react';
 
 export function ProductImageFrame({
@@ -11,6 +11,7 @@ export function ProductImageFrame({
   alt,
   colorHex,
   className = '',
+  style,
   loading = 'lazy',
   decoding = 'async',
   fetchPriority,
@@ -19,6 +20,7 @@ export function ProductImageFrame({
   alt: string;
   colorHex?: string;
   className?: string;
+  style?: CSSProperties;
   loading?: 'lazy' | 'eager';
   decoding?: 'async' | 'sync' | 'auto';
   fetchPriority?: 'high' | 'low' | 'auto';
@@ -28,6 +30,7 @@ export function ProductImageFrame({
   if (failed || !src) {
     return (
       <div
+        style={style}
         className={`flex flex-col items-center justify-center bg-stone-100 text-stone-500 p-6 ${className}`}
       >
         <Shirt className="w-8 h-8 mb-2" style={colorHex ? { color: colorHex } : undefined} />
@@ -45,21 +48,42 @@ export function ProductImageFrame({
       fetchPriority={fetchPriority}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
+      style={style}
       className={`w-full h-full object-cover ${className}`}
     />
   );
 }
 
-export function CatalogSkeletonGrid({ count = 6 }: { count?: number }) {
+export function ProductCardSkeleton() {
   return (
-    <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true" aria-label="Loading">
+    <div
+      className="animate-pulse"
+      aria-hidden="true"
+    >
+      <div className="aspect-[3/4] bg-stone-200/80" />
+      <div className="pt-3.5 space-y-2">
+        <div className="h-2.5 w-20 bg-stone-200 rounded-sm" />
+        <div className="h-4 w-4/5 bg-stone-200 rounded-sm" />
+        <div className="h-4 w-24 bg-stone-200 rounded-sm" />
+      </div>
+    </div>
+  );
+}
+
+export function CatalogSkeletonGrid({ count = 8 }: { count?: number }) {
+  return (
+    <div
+      className="grid grid-cols-2 gap-x-3 gap-y-8 sm:gap-x-5 md:grid-cols-3 xl:grid-cols-4"
+      aria-busy="true"
+      aria-label="Loading products"
+    >
       {Array.from({ length: count }).map((_, idx) => (
-        <div key={idx} className="bg-white border border-stone-200 rounded-xl overflow-hidden animate-pulse">
-          <div className="aspect-[4/3] bg-stone-200" />
-          <div className="p-4 space-y-2.5">
-            <div className="h-3 w-24 bg-stone-200 rounded" />
-            <div className="h-4 w-3/4 bg-stone-200 rounded" />
-            <div className="h-4 w-20 bg-stone-200 rounded" />
+        <div key={idx} className="animate-pulse">
+          <div className="aspect-[3/4] bg-stone-200/80" />
+          <div className="pt-3.5 space-y-2">
+            <div className="h-2.5 w-20 bg-stone-200 rounded-sm" />
+            <div className="h-4 w-4/5 bg-stone-200 rounded-sm" />
+            <div className="h-4 w-24 bg-stone-200 rounded-sm" />
           </div>
         </div>
       ))}
@@ -77,9 +101,9 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="bg-white border border-stone-200 rounded-xl p-10 text-center space-y-3">
-      <h3 className="text-base font-semibold text-stone-900">{title}</h3>
-      <p className="text-sm text-stone-600 max-w-md mx-auto">{body}</p>
+    <div className="border border-ink/10 bg-white/70 px-6 py-16 text-center space-y-3">
+      <h3 className="font-display text-3xl font-semibold text-ink">{title}</h3>
+      <p className="text-sm text-stone-600 max-w-md mx-auto leading-relaxed">{body}</p>
       {action && <div className="pt-2">{action}</div>}
     </div>
   );
@@ -99,7 +123,7 @@ export function ErrorBanner({
   return (
     <div
       role="alert"
-      className="bg-rose-50 border border-rose-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4"
+      className="bg-rose-50/80 border border-rose-200 p-5 flex flex-wrap items-center justify-between gap-4"
     >
       <div className="flex items-start gap-3">
         <AlertCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />

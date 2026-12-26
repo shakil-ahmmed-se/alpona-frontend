@@ -37,7 +37,7 @@ const API_BASE =
   '/api/v1';
 
 export function FlashSaleStrip({ onShopOffers }: FlashSaleStripProps) {
-  const { locale } = useI18n();
+  const { dict, formatCount } = useI18n();
   const [sale, setSale] = useState<FlashSale | null>(null);
   const [loading, setLoading] = useState(true);
   const [endMs, setEndMs] = useState<number>(() => getNextMidnightEndMs());
@@ -58,7 +58,7 @@ export function FlashSaleStrip({ onShopOffers }: FlashSaleStripProps) {
           if (Number.isFinite(e)) setEndMs(e);
         }
       } catch {
-        // keep fallback
+        // Keep the editorial fallback offer when the flash-sale endpoint is unavailable.
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -78,76 +78,79 @@ export function FlashSaleStrip({ onShopOffers }: FlashSaleStripProps) {
   if (countdown.expired) return null;
   if (loading) return null;
 
-  if (!sale) {
-    return (
-      <section
-        aria-label={locale === 'bn' ? 'আজকের ফ্ল্যাশ সেল' : 'Seasonal Flash Sale'}
-        className="bg-stone-900 text-stone-50 rounded-xl px-5 py-4 sm:px-6 flex flex-wrap items-center justify-between gap-4"
-      >
-        <div className="flex items-start sm:items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-teal-700/30 border border-teal-500/40 flex items-center justify-center shrink-0">
-            <Tag className="w-4 h-4 text-teal-300" />
-          </div>
-          <div className="space-y-0.5 min-w-0">
-            <p className="text-sm font-semibold text-white">
-              {locale === 'bn' ? 'সিজনাল ফ্ল্যাশ সেল · EID15 কোডে ১৫% ছাড়' : 'Seasonal Flash Sale · Extra 15% Off with EID15'}
-            </p>
-            <p className="text-xs text-stone-300">
-              {locale === 'bn' ? 'ন্যূনতম ৳২,০০০ অর্ডারে প্রযোজ্য · নির্বাচিত পাঞ্জাবি, কুর্তি ও কটন পণ্যে ছাড়' : 'Valid on orders over ৳2,000 · Selected Panjabi, Kurtis & everyday cotton styles'}
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-3 sm:gap-4">
-          <div className="font-mono text-sm font-semibold text-teal-200 tracking-wider tabular-nums bg-stone-800 border border-stone-700 rounded-lg px-3 py-1.5">
-            {countdown.hours}:{countdown.minutes}:{countdown.seconds}
-          </div>
-          <button
-            type="button"
-            onClick={onShopOffers}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-stone-900 bg-white hover:bg-stone-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <span>{locale === 'bn' ? 'অফার দেখুন' : 'Shop Offers'}</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </section>
-    );
-  }
+  const title = sale ? sale.title : dict.storefront.flashFallbackTitle;
+  const body = sale
+    ? dict.storefront.flashExtraOff.replace('{percent}', formatCount(sale.discountPercent))
+    : dict.storefront.flashFallbackBody;
+
+  const countdownUnits = [
+    { value: countdown.hours, label: dict.storefront.flashHours },
+    { value: countdown.minutes, label: dict.storefront.flashMinutes },
+    { value: countdown.seconds, label: dict.storefront.flashSeconds },
+  ];
 
   return (
     <section
-      aria-label={locale === 'bn' ? 'আজকের ফ্ল্যাশ সেল' : 'Seasonal Flash Sale'}
-      className="bg-stone-900 text-stone-50 rounded-xl px-5 py-4 sm:px-6 flex flex-wrap items-center justify-between gap-4"
+      aria-label={dict.storefront.flashEyebrow}
+      className="relative isolate my-16 overflow-hidden bg-ink text-ivory sm:my-20 lg:my-24"
     >
-      <div className="flex items-start sm:items-center gap-3 min-w-0">
-        <div className="w-9 h-9 rounded-lg bg-teal-700/30 border border-teal-500/40 flex items-center justify-center shrink-0">
-          <Tag className="w-4 h-4 text-teal-300" />
-        </div>
-        <div className="space-y-0.5 min-w-0">
-          <p className="text-sm font-semibold text-white">
-            {sale.title} · Extra {sale.discountPercent}% Off
-          </p>
-          <p className="text-xs text-stone-300">
-            {locale === 'bn' ? 'সীমিত সময়ের অফার' : 'Limited time offer'}
-          </p>
-        </div>
+      {/* Restrained campaign background — contained by overflow-hidden */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+        <div className="absolute -left-24 top-1/2 h-72 w-72 -translate-y-1/2 rounded-full bg-wine/45 blur-3xl" />
+        <div className="absolute -right-16 -top-24 h-80 w-80 rounded-full bg-amber-400/15 blur-3xl" />
       </div>
+      <div
+        aria-hidden="true"
+        className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-amber-200/40 to-transparent"
+      />
 
-      <div className="flex flex-wrap items-center gap-3 sm:gap-4">
-        <div
-          aria-live="off"
-          className="font-mono text-sm font-semibold text-teal-200 tracking-wider tabular-nums bg-stone-800 border border-stone-700 rounded-lg px-3 py-1.5"
-        >
-          {countdown.hours}:{countdown.minutes}:{countdown.seconds}
+      <div className="site-container relative flex flex-col gap-8 py-10 sm:py-12 lg:flex-row lg:items-center lg:justify-between lg:gap-12 lg:py-14">
+        <div className="max-w-2xl space-y-3">
+          <p className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold uppercase tracking-[0.22em] text-amber-200">
+            <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{dict.storefront.flashEyebrow}</span>
+            <span aria-hidden="true" className="text-ivory/40">
+              ·
+            </span>
+            <span className="text-ivory/70">{dict.storefront.flashLimited}</span>
+          </p>
+          <h2 className="font-display text-3xl font-medium leading-[1.08] tracking-tight text-ivory [text-wrap:balance] sm:text-4xl lg:text-[2.75rem]">
+            {title}
+          </h2>
+          <p className="max-w-xl text-sm leading-relaxed text-stone-300">{body}</p>
         </div>
-        <button
-          type="button"
-          onClick={onShopOffers}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-stone-900 bg-white hover:bg-stone-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-        >
-          <span>{locale === 'bn' ? 'অফার দেখুন' : 'Shop Offers'}</span>
-          <ArrowRight className="w-3.5 h-3.5" />
-        </button>
+
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end lg:shrink-0 lg:flex-col lg:items-end xl:flex-row xl:items-end">
+          <div>
+            <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-ivory/60">
+              {dict.storefront.flashEndsIn}
+            </p>
+            <div aria-live="off" className="flex items-start gap-2">
+              {countdownUnits.map((unit) => (
+                <div
+                  key={unit.label}
+                  className="flex min-w-[62px] flex-col items-center border border-ivory/15 bg-white/[0.04] px-3 py-2 backdrop-blur-sm"
+                >
+                  <span className="font-mono text-xl font-medium leading-none text-ivory tabular-nums sm:text-2xl">
+                    {unit.value}
+                  </span>
+                  <span className="mt-1.5 text-[9px] font-medium uppercase tracking-[0.12em] text-ivory/55">
+                    {unit.label}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onShopOffers}
+            className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 self-start whitespace-nowrap bg-amber-200 px-7 py-3.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-ink transition-colors hover:bg-amber-100 sm:self-auto"
+          >
+            {dict.storefront.flashShopOffers}
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
       </div>
     </section>
   );
