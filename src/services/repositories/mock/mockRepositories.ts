@@ -57,6 +57,13 @@ import {
   type AuditLog,
   type AuthContext,
   type Category,
+  type ContactAssignee,
+  type ContactMessage,
+  type ContactMessageAdminFilters,
+  type ContactMessageListResult,
+  type ContactMessageStatus,
+  type ContactMessageSubmitInput,
+  type ContactMessageSubmitResult,
   type Coupon,
   type Customer,
   type CustomerAddress,
@@ -88,6 +95,7 @@ import type {
   CartRepository,
   CartValidateInput,
   CartValidateResult,
+  ContactRepository,
   CouponCreateInput,
   CustomerAddressInput,
   CustomerRepository,
@@ -2317,6 +2325,278 @@ export class MockWishlistRepository implements WishlistRepository {
       db.wishlists.splice(idx, 1);
       mockDbStore.persist();
     }
+  }
+}
+
+const CONTACT_DUPLICATE_WINDOW_MS = 5 * 60 * 1000;
+
+export class MockContactRepository implements ContactRepository {
+  private ensureMessages() {
+    const db = mockDbStore.getDb();
+    if (!Array.isArray(db.contactMessages)) db.contactMessages = [];
+    return db.contactMessages;
+  }
+
+  private decorate(row: ContactMessage): ContactMessage {
+    const db = mockDbStore.getDb();
+    const outlet = row.branchId ? db.outlets.find((o) => o.id === row.branchId) : null;
+    const assignee = row.assignedTo ? db.users.find((u) => u.id === row.assignedTo) : null;
+    return {
+      ...row,
+      branchNameEn: outlet?.nameEn ?? null,
+      branchNameBn: outlet?.nameBn ?? null,
+      assignedToName: assignee?.name ?? null,
+    };
+  }
+
+  private assertAccess(user: AuthContext['user'], row: ContactMessage): void {
+    if (user.role === Role.Admin) return;
+    const inScope = Boolean(row.branchId && user.outletIds.includes(row.branchId));
+    if (!inScope && row.assignedTo !== user.id) {
+      throw new AuthorizationError(
+        'You do not have access to contact messages outside your assigned branch',
+      );
+    }
+  }
+
+  async submit(input: ContactMessageSubmitInput): Promise<ContactMessageSubmitResult> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    const messages = this.ensureMessages();
+    const name = input.name.trim();
+    const email = input.email.trim().toLowerCase();
+    const subject = input.subject.trim();
+    const message = input.message.trim();
+    const phone = normalizeBdPhone(input.phone);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Error('A valid email address is required');
+    }
+    if (!/^01[3-9]\d{8}$/.test(phone)) {
+      throw new Error('Phone must be a valid Bangladesh mobile number (01XXXXXXXXX)');
+    }
+    let branchId: string | null = null;
+    if (input.branchId) {
+      const outlet = db.outlets.find((o) => o.id === input.branchId && o.isActive);
+      if (!outlet) throw new Error('Selected branch does not exist or is inactive');
+      branchId = outlet.id;
+    }
+    const now = Date.now();
+    const duplicate = messages.find(
+      (m) =>
+        m.email.toLowerCase() === email &&
+        m.message.trim() === message &&
+        now - Date.parse(m.createdAt) < CONTACT_DUPLICATE_WINDOW_MS,
+    );
+    if (duplicate) {
+      throw new Error(
+        'This message was already submitted a moment ago. Please wait a few minutes before sending it again.',
+      );
+    }
+    const createdAt = new Date().toISOString();
+    const row: ContactMessage = {
+      id: `msg-${Math.random().toString(36).slice(2, 10)}`,
+      name,
+      email,
+      phone,
+      subject,
+      message,
+      branchId,
+      status: 'NEW',
+      assignedTo: null,
+      adminNotes: null,
+      createdAt,
+      updatedAt: createdAt,
+    };
+    messages.unshift(row);
+    mockDbStore.persist();
+    return { id: row.id, status: row.status, subject: row.subject, createdAt };
+  }
+
+  async listAdmin(
+    auth: AuthContext,
+    filters: ContactMessageAdminFilters = {},
+  ): Promise<ContactMessageListResult> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:read');
+    const db = mockDbStore.getDb();
+    const rows = this.ensureMessages();
+
+    // Branch scope first (RBAC), independent of the user's other filters.
+    let scopedRows: ContactMessage[];
+    const requestedBranch = filters.branchId?.trim();
+    if (valid.user.role === Role.Admin) {
+      if (requestedBranch && requestedBranch !== 'ALL') {
+        scopedRows =
+          requestedBranch === 'UNASSIGNED' || requestedBranch === 'NONE'
+            ? rows.filter((m) => !m.branchId)
+            : rows.filter((m) => m.branchId === requestedBranch);
+      } else {
+        scopedRows = [...rows];
+      }
+    } else {
+      if (requestedBranch && requestedBranch !== 'ALL') {
+        if (
+          requestedBranch === 'UNASSIGNED' ||
+          requestedBranch === 'NONE' ||
+          !valid.user.outletIds.includes(requestedBranch)
+        ) {
+          throw new AuthorizationError(
+            'You can only view contact messages for your assigned branches',
+          );
+        }
+        scopedRows = rows.filter((m) => m.branchId === requestedBranch);
+      } else {
+        scopedRows = rows.filter(
+          (m) =>
+            (m.branchId !== null && valid.user.outletIds.includes(m.branchId)) ||
+            m.assignedTo === valid.user.id,
+        );
+      }
+    }
+
+    const status = filters.status && filters.status !== 'ALL' ? filters.status : undefined;
+    const term = filters.query?.trim().toLowerCase();
+    const fromMs = filters.from ? Date.parse(filters.from) : NaN;
+    const toMs = filters.to ? Date.parse(filters.to) : NaN;
+    const toIsDateOnly = Boolean(filters.to && /^\d{4}-\d{2}-\d{2}$/.test(filters.to.trim()));
+    const toUpper = Number.isNaN(toMs) ? NaN : toIsDateOnly ? toMs + 24 * 60 * 60 * 1000 : toMs;
+
+    const filtered = scopedRows
+      .filter((m) => (status ? m.status === status : true))
+      .filter((m) => {
+        if (!filters.assignedTo) return true;
+        if (filters.assignedTo === 'UNASSIGNED') return !m.assignedTo;
+        return m.assignedTo === filters.assignedTo;
+      })
+      .filter((m) => {
+        if (!term) return true;
+        return [m.name, m.email, m.phone ?? '', m.subject]
+          .join(' ')
+          .toLowerCase()
+          .includes(term);
+      })
+      .filter((m) => {
+        const created = Date.parse(m.createdAt);
+        if (!Number.isNaN(fromMs) && created < fromMs) return false;
+        if (!Number.isNaN(toUpper)) {
+          if (toIsDateOnly ? created >= toUpper : created > toUpper) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id));
+
+    const pageSize = Math.min(100, Math.max(1, Math.round(filters.pageSize ?? 20)));
+    const total = filtered.length;
+    const totalPages = total === 0 ? 0 : Math.ceil(total / pageSize);
+    const page = Math.min(Math.max(1, Math.round(filters.page ?? 1)), Math.max(1, totalPages));
+    const start = (page - 1) * pageSize;
+    const items = filtered.slice(start, start + pageSize).map((m) => this.decorate(m));
+    const summary = {
+      total: scopedRows.length,
+      new: scopedRows.filter((m) => m.status === 'NEW').length,
+      inProgress: scopedRows.filter((m) => m.status === 'IN_PROGRESS').length,
+      resolved: scopedRows.filter((m) => m.status === 'RESOLVED').length,
+      closed: scopedRows.filter((m) => m.status === 'CLOSED').length,
+    };
+    void db;
+    return { items, total, page, pageSize, totalPages, summary };
+  }
+
+  private findMessage(id: string): ContactMessage {
+    const row = this.ensureMessages().find((m) => m.id === id);
+    if (!row) throw new Error('Contact message not found');
+    return row;
+  }
+
+  async getById(auth: AuthContext, id: string): Promise<ContactMessage> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:read');
+    const row = this.findMessage(id);
+    this.assertAccess(valid.user, row);
+    return this.decorate(row);
+  }
+
+  async updateStatus(
+    auth: AuthContext,
+    id: string,
+    status: ContactMessageStatus,
+  ): Promise<ContactMessage> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const row = this.findMessage(id);
+    this.assertAccess(valid.user, row);
+    row.status = status;
+    row.updatedAt = new Date().toISOString();
+    mockDbStore.persist();
+    return this.decorate(row);
+  }
+
+  async assign(
+    auth: AuthContext,
+    id: string,
+    assignedTo: string | null,
+  ): Promise<ContactMessage> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:assign');
+    const row = this.findMessage(id);
+    this.assertAccess(valid.user, row);
+    const db = mockDbStore.getDb();
+    if (assignedTo !== null) {
+      const target = db.users.find((u) => u.id === assignedTo && u.isActive && u.role !== Role.Customer);
+      if (!target) throw new Error('Assignee must be an active staff member');
+      const targetOutlets = target.outletIds ?? [];
+      if (row.branchId && !targetOutlets.includes(row.branchId)) {
+        throw new Error('Assignee does not have access to the branch this message belongs to');
+      }
+      if (valid.user.role !== Role.Admin) {
+        const sharesScope = targetOutlets.some((outletId) => valid.user.outletIds.includes(outletId));
+        if (!sharesScope) throw new Error('Assignee must belong to your branch scope');
+      }
+      row.assignedTo = target.id;
+    } else {
+      row.assignedTo = null;
+    }
+    row.updatedAt = new Date().toISOString();
+    mockDbStore.persist();
+    return this.decorate(row);
+  }
+
+  async updateNotes(auth: AuthContext, id: string, adminNotes: string): Promise<ContactMessage> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const row = this.findMessage(id);
+    this.assertAccess(valid.user, row);
+    row.adminNotes = adminNotes.trim().length > 0 ? adminNotes.trim() : null;
+    row.updatedAt = new Date().toISOString();
+    mockDbStore.persist();
+    return this.decorate(row);
+  }
+
+  async listAssignees(auth: AuthContext): Promise<ContactAssignee[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:read');
+    const db = mockDbStore.getDb();
+    return db.users
+      .filter((u) => u.isActive && u.role !== Role.Customer)
+      .filter((u) => {
+        if (valid.user.role === Role.Admin) return true;
+        const outlets = u.outletIds ?? [];
+        return outlets.some((outletId) => valid.user.outletIds.includes(outletId));
+      })
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        outletIds: u.outletIds ?? [],
+      }));
   }
 }
 

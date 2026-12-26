@@ -6,6 +6,7 @@
 import type {
   AuthRepository,
   CartRepository,
+  ContactRepository,
   CustomerRepository,
   InventoryRepository,
   OrderRepository,
@@ -16,6 +17,7 @@ import type {
 import {
   HttpAuthRepository,
   HttpCartRepository,
+  HttpContactRepository,
   HttpCustomerRepository,
   HttpInventoryRepository,
   HttpOrderRepository,
@@ -26,6 +28,7 @@ import {
 import {
   MockAuthRepository,
   MockCartRepository,
+  MockContactRepository,
   MockCustomerRepository,
   MockInventoryRepository,
   MockOrderRepository,
@@ -38,6 +41,7 @@ export interface RepositoryRegistry {
   readonly dataSource: 'mock' | 'api';
   readonly auth: AuthRepository;
   readonly cart: CartRepository;
+  readonly contact: ContactRepository;
   readonly products: ProductRepository;
   readonly orders: OrderRepository;
   readonly inventory: InventoryRepository;
@@ -59,6 +63,7 @@ export const repositories: RepositoryRegistry =
         dataSource: 'api',
         auth: new HttpAuthRepository(),
         cart: new HttpCartRepository(),
+        contact: new HttpContactRepository(),
         products: new HttpProductRepository(),
         orders: new HttpOrderRepository(),
         inventory: new HttpInventoryRepository(),
@@ -70,6 +75,7 @@ export const repositories: RepositoryRegistry =
         dataSource: 'mock',
         auth: new MockAuthRepository(),
         cart: new MockCartRepository(),
+        contact: new MockContactRepository(),
         products: new MockProductRepository(),
         orders: new MockOrderRepository(),
         inventory: new MockInventoryRepository(),

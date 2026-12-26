@@ -15,6 +15,7 @@ import {
   StockTransferStatus,
   type AuditLog,
   type Category,
+  type ContactMessage,
   type Coupon,
   type Customer,
   type CustomerAddress,
@@ -68,6 +69,7 @@ export interface MockDatabase {
   shipments: Shipment[];
   auditLogs: AuditLog[];
   notifications: Notification[];
+  contactMessages: ContactMessage[];
   wishlists: WishlistItem[];
   settings: {
     vatRatePercent: number;
@@ -739,6 +741,84 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
     },
   ];
 
+  const contactMessages: ContactMessage[] = [
+    {
+      id: 'msg-001',
+      name: 'Sadia Afrin',
+      email: 'sadia.afrin@example.com',
+      phone: '01712345601',
+      subject: 'Exchange request — emerald kurti',
+      message:
+        'I purchased an emerald jamdani kurti from the Dhanmondi outlet yesterday. The size is a little small — can I exchange it for the next size up this weekend?',
+      branchId: 'out-dhn',
+      status: 'NEW',
+      assignedTo: null,
+      adminNotes: null,
+      createdAt: new Date(Date.parse(nowIso) - 2 * 60 * 60 * 1000).toISOString(),
+      updatedAt: new Date(Date.parse(nowIso) - 2 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'msg-002',
+      name: 'Imran Hossain',
+      email: 'imran.hossain@example.com',
+      phone: '01812345602',
+      subject: 'Bulk order for corporate gifts',
+      message:
+        'We are looking for 40 handloom panjabis for a corporate event next month. Could your team share bulk pricing and lead time?',
+      branchId: 'out-dhn',
+      status: 'IN_PROGRESS',
+      assignedTo: 'u-sales-1',
+      adminNotes: 'Requested size breakdown from the customer. Follow up on Sunday.',
+      createdAt: new Date(Date.parse(nowIso) - 26 * 60 * 60 * 1000).toISOString(),
+      updatedAt: new Date(Date.parse(nowIso) - 4 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'msg-003',
+      name: 'Farzana Yasmin',
+      email: 'farzana.yasmin@example.com',
+      phone: '01912345603',
+      subject: 'Store pickup availability',
+      message:
+        'Is the navy jamdani cotton panjabi available for pickup at the Uttara outlet today? I need it before 6 pm.',
+      branchId: 'out-utr',
+      status: 'NEW',
+      assignedTo: null,
+      adminNotes: null,
+      createdAt: new Date(Date.parse(nowIso) - 30 * 60 * 60 * 1000).toISOString(),
+      updatedAt: new Date(Date.parse(nowIso) - 30 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'msg-004',
+      name: 'Rafiqul Islam',
+      email: 'rafiqul.islam@example.com',
+      phone: '01612345604',
+      subject: 'Chattogram outlet pickup confirmed',
+      message:
+        'Thank you for confirming that my online order can be collected from the Chattogram GEC outlet. I will collect it on Friday.',
+      branchId: 'out-ctg',
+      status: 'RESOLVED',
+      assignedTo: 'u-mgr-2',
+      adminNotes: 'Order held at the counter until Friday evening.',
+      createdAt: new Date(Date.parse(nowIso) - 3 * 24 * 60 * 60 * 1000).toISOString(),
+      updatedAt: new Date(Date.parse(nowIso) - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'msg-005',
+      name: 'Anonymous Website Visitor',
+      email: 'hello.from.web@example.com',
+      phone: '01512345605',
+      subject: 'Product care question',
+      message:
+        'How should I wash a handloom cotton saree to keep the colours from fading? The care label is not very detailed.',
+      branchId: null,
+      status: 'NEW',
+      assignedTo: null,
+      adminNotes: null,
+      createdAt: new Date(Date.parse(nowIso) - 5 * 24 * 60 * 60 * 1000).toISOString(),
+      updatedAt: new Date(Date.parse(nowIso) - 5 * 24 * 60 * 60 * 1000).toISOString(),
+    },
+  ];
+
   const notifications: Notification[] = [
     {
       id: 'notif-001',
@@ -782,6 +862,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
     shipments,
     auditLogs,
     notifications,
+    contactMessages,
     wishlists: [],
     settings: {
       vatRatePercent: 7.5,

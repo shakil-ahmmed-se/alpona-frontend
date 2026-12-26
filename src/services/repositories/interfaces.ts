@@ -7,6 +7,13 @@ import type {
   AuditLog,
   AuthContext,
   Category,
+  ContactAssignee,
+  ContactMessage,
+  ContactMessageAdminFilters,
+  ContactMessageListResult,
+  ContactMessageStatus,
+  ContactMessageSubmitInput,
+  ContactMessageSubmitResult,
   CourierPartner,
   Coupon,
   Customer,
@@ -298,4 +305,26 @@ export interface CartValidateResult {
 
 export interface CartRepository {
   validate(input: CartValidateInput): Promise<CartValidateResult>;
+}
+
+/**
+ * Customer contact inbox. `submit` is public (used by the storefront contact
+ * page); every other method requires an authenticated staff session and is
+ * additionally branch-scoped on the backend.
+ */
+export interface ContactRepository {
+  submit(input: ContactMessageSubmitInput): Promise<ContactMessageSubmitResult>;
+  listAdmin(
+    auth: AuthContext,
+    filters?: ContactMessageAdminFilters,
+  ): Promise<ContactMessageListResult>;
+  getById(auth: AuthContext, id: string): Promise<ContactMessage>;
+  updateStatus(
+    auth: AuthContext,
+    id: string,
+    status: ContactMessageStatus,
+  ): Promise<ContactMessage>;
+  assign(auth: AuthContext, id: string, assignedTo: string | null): Promise<ContactMessage>;
+  updateNotes(auth: AuthContext, id: string, adminNotes: string): Promise<ContactMessage>;
+  listAssignees(auth: AuthContext): Promise<ContactAssignee[]>;
 }

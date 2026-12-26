@@ -1,16 +1,118 @@
 @import "tailwindcss";
 
+/*
+ * Alpona brand design system
+ * ---------------------------------------------------------------------------
+ * One token set powers both the storefront and the back-office dashboard.
+ * Components must reference these tokens/utilities instead of raw hex values.
+ *
+ * Text hierarchy:
+ *   primary   -> headings, product names, key figures
+ *   secondary -> body copy, labels, descriptions
+ *   muted     -> metadata, timestamps, placeholders
+ *   disabled  -> disabled controls and unavailable actions
+ */
 @theme {
   --font-display: "Cormorant Garamond", "Noto Serif Bengali", Georgia, "Times New Roman", serif;
   --font-sans: "DM Sans", "Noto Sans Bengali", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-ivory: #faf7f2;
+  /* Core surfaces and text */
+  --color-canvas: #ffffff;
+  --color-surface: #f7f6f3;
+  --color-surface-strong: #f1f0ec;
+  --color-line: #e8e6e2;
+  --color-line-strong: #d6d2cb;
+  --color-primary: #242424;
+  --color-secondary: #686868;
+  --color-muted: #929292;
+  --color-disabled: #b0b0b0;
+  --color-ink: #242424;
+  --color-ink-soft: #3a3a3a;
+  --color-ivory: #fbfaf7;
+
+  /* Brand accents (heritage palette) */
   --color-sand: #f1ebe1;
   --color-parchment: #e7dfd2;
-  --color-ink: #1c1917;
   --color-wine: #7c1f1a;
+  --color-wine-deep: #641713;
   --color-gold: #c8994b;
+  --color-gold-deep: #8a6526;
+
+  /* Semantic colours — muted, editorial tones */
+  --color-success: #3f6f52;
+  --color-success-soft: #eef4ef;
+  --color-success-line: #cfe0d4;
+  --color-warning: #94661d;
+  --color-warning-soft: #fbf3e4;
+  --color-warning-line: #eeddbd;
+  --color-error: #a43a3a;
+  --color-error-soft: #fbeeee;
+  --color-error-line: #efd0d0;
+  --color-info: #3b5f86;
+  --color-info-soft: #eef3f8;
+  --color-info-line: #cfdcea;
+
+  /* Restrained radii for cards, inputs and dialogs */
+  --radius-sm: 0.1875rem;
+  --radius-md: 0.25rem;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.75rem;
+  --radius-3xl: 0.75rem;
+
+  /* Legacy scale aliases: keeps older screens on the same palette.
+     These are intentional aliases, not separate colours. */
+  --color-stone-50: var(--color-surface);
+  --color-stone-100: var(--color-surface-strong);
+  --color-stone-200: var(--color-line);
+  --color-stone-300: var(--color-line-strong);
+  --color-stone-400: var(--color-muted);
+  --color-stone-500: var(--color-secondary);
+  --color-stone-600: #595959;
+  --color-stone-700: var(--color-ink-soft);
+  --color-stone-800: #2e2e2e;
+  --color-stone-900: var(--color-primary);
+  --color-stone-950: #1b1b1b;
+
+  /* Legacy `teal` action classes now resolve to the wine brand accent. */
+  --color-teal-50: #f9f0ef;
+  --color-teal-100: #f2dfdc;
+  --color-teal-200: #e5c4be;
+  --color-teal-300: #d09f97;
+  --color-teal-400: #b57369;
+  --color-teal-500: #9a4a41;
+  --color-teal-600: #872b24;
+  --color-teal-700: var(--color-wine);
+  --color-teal-800: var(--color-wine-deep);
+  --color-teal-900: #4e1310;
+  --color-teal-950: #2f0b09;
+
+  /* Legacy `rose` feedback classes now resolve to the semantic error scale. */
+  --color-rose-50: var(--color-error-soft);
+  --color-rose-100: #f6dede;
+  --color-rose-200: var(--color-error-line);
+  --color-rose-300: #e3b8b8;
+  --color-rose-400: #cd8686;
+  --color-rose-500: #b85a5a;
+  --color-rose-600: var(--color-error);
+  --color-rose-700: #8e3030;
+  --color-rose-800: #742828;
+  --color-rose-900: #591f1f;
+  --color-rose-950: #3b1414;
+
+  /* Legacy `amber` feedback classes now resolve to the semantic warning scale. */
+  --color-amber-50: var(--color-warning-soft);
+  --color-amber-100: #f7e9cc;
+  --color-amber-200: var(--color-warning-line);
+  --color-amber-300: #e0c797;
+  --color-amber-400: #cfa860;
+  --color-amber-500: #b98a33;
+  --color-amber-600: var(--color-warning);
+  --color-amber-700: #7d561b;
+  --color-amber-800: #664619;
+  --color-amber-900: #533817;
+  --color-amber-950: #2f1f0c;
 }
 
 @layer base {
@@ -23,7 +125,7 @@
 
   body {
     background-color: var(--color-ivory);
-    color: var(--color-ink);
+    color: var(--color-primary);
   }
 
   h1,
@@ -33,6 +135,11 @@
     font-family: var(--font-display);
     font-weight: 600;
     letter-spacing: -0.01em;
+    color: var(--color-primary);
+  }
+
+  ::placeholder {
+    color: var(--color-muted);
   }
 
   .tabular-nums {
@@ -75,6 +182,189 @@
 
   .no-scrollbar::-webkit-scrollbar {
     display: none;
+  }
+
+  /* ---- Shared controls (storefront + back-office) ---------------------- */
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: var(--radius-lg);
+    border: 1px solid transparent;
+    padding: 0.625rem 1rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.25rem;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color 160ms ease,
+      border-color 160ms ease,
+      color 160ms ease;
+  }
+
+  .btn:focus-visible {
+    outline: none;
+    box-shadow:
+      0 0 0 2px var(--color-canvas),
+      0 0 0 4px var(--color-wine);
+  }
+
+  .btn:disabled,
+  .btn[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  .btn-primary {
+    background-color: var(--color-ink);
+    border-color: var(--color-ink);
+    color: var(--color-ivory);
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--color-wine);
+    border-color: var(--color-wine);
+  }
+
+  .btn-secondary {
+    background-color: var(--color-canvas);
+    border-color: var(--color-line-strong);
+    color: var(--color-primary);
+  }
+
+  .btn-secondary:hover:not(:disabled) {
+    background-color: var(--color-surface);
+    border-color: var(--color-ink);
+  }
+
+  .btn-outline {
+    background-color: transparent;
+    border-color: var(--color-ink);
+    color: var(--color-primary);
+  }
+
+  .btn-outline:hover:not(:disabled) {
+    background-color: var(--color-ink);
+    color: var(--color-ivory);
+  }
+
+  .btn-danger {
+    background-color: var(--color-error);
+    border-color: var(--color-error);
+    color: #ffffff;
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background-color: #8e3030;
+    border-color: #8e3030;
+  }
+
+  .btn-ghost {
+    background-color: transparent;
+    color: var(--color-secondary);
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background-color: var(--color-surface);
+    color: var(--color-primary);
+  }
+
+  .btn-sm {
+    padding: 0.4375rem 0.75rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    gap: 0.375rem;
+  }
+
+  .field-label {
+    display: block;
+    margin-bottom: 0.375rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--color-secondary);
+  }
+
+  .field-input {
+    width: 100%;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--color-line-strong);
+    background-color: var(--color-canvas);
+    padding: 0.5625rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    color: var(--color-primary);
+    transition:
+      border-color 160ms ease,
+      box-shadow 160ms ease;
+  }
+
+  .field-input::placeholder {
+    color: var(--color-muted);
+  }
+
+  .field-input:focus {
+    outline: none;
+    border-color: var(--color-wine);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-wine) 14%, transparent);
+  }
+
+  .field-input[aria-invalid="true"] {
+    border-color: var(--color-error);
+  }
+
+  .field-input:disabled {
+    background-color: var(--color-surface);
+    color: var(--color-disabled);
+    cursor: not-allowed;
+  }
+
+  /* ---- Back-office surfaces ------------------------------------------- */
+
+  .bo-card {
+    background-color: var(--color-canvas);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-xl);
+  }
+
+  .bo-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+    font-size: 0.8125rem;
+  }
+
+  .bo-table thead th {
+    background-color: var(--color-surface);
+    border-bottom: 1px solid var(--color-line);
+    padding: 0.625rem 0.75rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--color-secondary);
+    white-space: nowrap;
+  }
+
+  .bo-table tbody td {
+    border-bottom: 1px solid var(--color-line);
+    padding: 0.75rem;
+    color: var(--color-ink-soft);
+    vertical-align: middle;
+  }
+
+  .bo-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .bo-table tbody tr {
+    transition: background-color 140ms ease;
+  }
+
+  .bo-table tbody tr:hover {
+    background-color: var(--color-surface);
   }
 }
 

@@ -4,6 +4,7 @@
  */
 
 import {
+  CONTACT_MESSAGE_STATUSES,
   CourierPartner,
   DeliveryMethod,
   OrderChannel,
@@ -18,6 +19,13 @@ import type {
   AuditLog,
   AuthContext,
   Category,
+  ContactAssignee,
+  ContactMessage,
+  ContactMessageAdminFilters,
+  ContactMessageListResult,
+  ContactMessageStatus,
+  ContactMessageSubmitInput,
+  ContactMessageSubmitResult,
   Coupon,
   Customer,
   CustomerAddress,
@@ -44,6 +52,7 @@ import type {
   CartRepository,
   CartValidateInput,
   CartValidateResult,
+  ContactRepository,
   CouponCreateInput,
   CustomerAddressInput,
   CustomerRepository,
@@ -1642,5 +1651,154 @@ export class HttpWishlistRepository implements WishlistRepository {
     await requestJson(`/wishlist/${encodeURIComponent(productId)}`, {
       method: 'DELETE',
     });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Customer contact inbox                                                     */
+/* -------------------------------------------------------------------------- */
+
+function toContactStatus(raw: unknown): ContactMessageStatus {
+  const value = String(raw ?? '').toUpperCase();
+  return (CONTACT_MESSAGE_STATUSES as ReadonlyArray<string>).includes(value)
+    ? (value as ContactMessageStatus)
+    : 'NEW';
+}
+
+function mapBackendContactMessage(raw: any): ContactMessage {
+  return {
+    id: String(raw?.id ?? ''),
+    name: String(raw?.name ?? ''),
+    email: String(raw?.email ?? ''),
+    phone: raw?.phone ?? null,
+    subject: String(raw?.subject ?? ''),
+    message: String(raw?.message ?? ''),
+    branchId: raw?.branchId ?? null,
+    branchNameEn: raw?.branchNameEn ?? null,
+    branchNameBn: raw?.branchNameBn ?? null,
+    status: toContactStatus(raw?.status),
+    assignedTo: raw?.assignedTo ?? null,
+    assignedToName: raw?.assignedToName ?? null,
+    adminNotes: raw?.adminNotes ?? null,
+    createdAt: String(raw?.createdAt ?? new Date().toISOString()),
+    updatedAt: String(raw?.updatedAt ?? raw?.createdAt ?? new Date().toISOString()),
+  };
+}
+
+export class HttpContactRepository implements ContactRepository {
+  async submit(input: ContactMessageSubmitInput): Promise<ContactMessageSubmitResult> {
+    const raw = await requestJson<any>('/contact-messages', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: input.name,
+        email: input.email,
+        phone: input.phone,
+        subject: input.subject,
+        message: input.message,
+        ...(input.branchId ? { branchId: input.branchId } : {}),
+      }),
+    });
+    return {
+      id: String(raw?.id ?? ''),
+      status: toContactStatus(raw?.status),
+      subject: String(raw?.subject ?? input.subject),
+      createdAt: String(raw?.createdAt ?? new Date().toISOString()),
+    };
+  }
+
+  private buildAdminQuery(filters: ContactMessageAdminFilters): string {
+    const params = new URLSearchParams();
+    const set = (key: string, value: unknown) => {
+      if (value === undefined || value === null) return;
+      const text = String(value).trim();
+      if (text.length > 0) params.set(key, text);
+    };
+    set('status', filters.status && filters.status !== 'ALL' ? filters.status : undefined);
+    set('branchId', filters.branchId);
+    set('assignedTo', filters.assignedTo);
+    set('query', filters.query);
+    set('from', filters.from);
+    set('to', filters.to);
+    set('page', filters.page);
+    set('pageSize', filters.pageSize);
+    const qs = params.toString();
+    return qs ? `?${qs}` : '';
+  }
+
+  async listAdmin(
+    _auth: AuthContext,
+    filters: ContactMessageAdminFilters = {},
+  ): Promise<ContactMessageListResult> {
+    const raw = await requestJson<any>(`/contact-messages${this.buildAdminQuery(filters)}`);
+    const items = Array.isArray(raw?.items) ? raw.items.map(mapBackendContactMessage) : [];
+    const summary = raw?.summary ?? {};
+    return {
+      items,
+      total: Number(raw?.total ?? items.length),
+      page: Number(raw?.page ?? filters.page ?? 1),
+      pageSize: Number(raw?.pageSize ?? filters.pageSize ?? 20),
+      totalPages: Number(raw?.totalPages ?? 0),
+      summary: {
+        total: Number(summary.total ?? 0),
+        new: Number(summary.new ?? 0),
+        inProgress: Number(summary.inProgress ?? 0),
+        resolved: Number(summary.resolved ?? 0),
+        closed: Number(summary.closed ?? 0),
+      },
+    };
+  }
+
+  async getById(_auth: AuthContext, id: string): Promise<ContactMessage> {
+    const raw = await requestJson<any>(`/contact-messages/${encodeURIComponent(id)}`);
+    return mapBackendContactMessage(raw);
+  }
+
+  async updateStatus(
+    _auth: AuthContext,
+    id: string,
+    status: ContactMessageStatus,
+  ): Promise<ContactMessage> {
+    const raw = await requestJson<any>(
+      `/contact-messages/${encodeURIComponent(id)}/status`,
+      { method: 'PATCH', body: JSON.stringify({ status }) },
+    );
+    return mapBackendContactMessage(raw);
+  }
+
+  async assign(
+    _auth: AuthContext,
+    id: string,
+    assignedTo: string | null,
+  ): Promise<ContactMessage> {
+    const raw = await requestJson<any>(
+      `/contact-messages/${encodeURIComponent(id)}/assign`,
+      { method: 'PATCH', body: JSON.stringify({ assignedTo }) },
+    );
+    return mapBackendContactMessage(raw);
+  }
+
+  async updateNotes(
+    _auth: AuthContext,
+    id: string,
+    adminNotes: string,
+  ): Promise<ContactMessage> {
+    const raw = await requestJson<any>(
+      `/contact-messages/${encodeURIComponent(id)}/notes`,
+      { method: 'PATCH', body: JSON.stringify({ adminNotes }) },
+    );
+    return mapBackendContactMessage(raw);
+  }
+
+  async listAssignees(_auth: AuthContext): Promise<ContactAssignee[]> {
+    const raw = await requestJson<any[]>('/contact-messages/assignees');
+    return (raw ?? []).map((row) => ({
+      id: String(row.id),
+      name: String(row.name ?? ''),
+      email: String(row.email ?? ''),
+      role: row.role as Role,
+      outletIds: Array.isArray(row.outletIds)
+        ? (row.outletIds as string[])
+        : [],
+    }));
   }
 }

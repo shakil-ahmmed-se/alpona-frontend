@@ -15,6 +15,7 @@ import {
   ShoppingBag,
   Tag,
   Users,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth, useCan } from './authContext';
 import { useI18n } from './i18n';
@@ -24,6 +25,7 @@ import { BackOfficeCatalogView } from '../features/backoffice/BackOfficeCatalogV
 import { BackOfficeCustomersView } from '../features/backoffice/BackOfficeCustomersView';
 import { BackOfficeInventoryView } from '../features/backoffice/BackOfficeInventoryView';
 import { BackOfficeMarketingView } from '../features/backoffice/BackOfficeMarketingView';
+import { BackOfficeMessagesView } from '../features/backoffice/BackOfficeMessagesView';
 import { BackOfficeOrdersView } from '../features/backoffice/BackOfficeOrdersView';
 import { BackOfficeOverview } from '../features/backoffice/BackOfficeOverview';
 import { BackOfficeReportsView } from '../features/backoffice/BackOfficeReportsView';
@@ -61,6 +63,7 @@ type BackOfficeTab =
   | 'transfers'
   | 'customers'
   | 'marketing'
+  | 'messages'
   | 'reports'
   | 'audit'
   | 'settings';
@@ -127,6 +130,7 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
     { id: 'transfers', label: dict.backoffice.transfers, allowed: canTransfers, permission: 'inventory:transfer:request', icon: ArrowLeftRight },
     { id: 'customers', label: dict.backoffice.customers, allowed: canCustomers, permission: 'customer:read', icon: Users },
     { id: 'marketing', label: locale === 'bn' ? 'কুপন ও রিভিউ' : 'Coupons & Reviews', allowed: canCatalogManage || canSettings, permission: 'catalog:update', icon: Tag },
+    { id: 'messages', label: locale === 'bn' ? 'বার্তা' : 'Messages', allowed: true, permission: 'contact:read', icon: MessageSquare },
     { id: 'reports', label: dict.backoffice.reports, allowed: canOutletReports || canGlobalReports, permission: 'report:view:outlet', icon: BarChart3 },
     { id: 'audit', label: dict.backoffice.audit, allowed: canAudit, permission: 'audit:read', icon: ScrollText },
     { id: 'settings', label: dict.backoffice.settings, allowed: canSettings, permission: 'settings:payments:manage', icon: Settings },
@@ -423,6 +427,10 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
 
             {tab === 'marketing' && (
               <BackOfficeMarketingView products={products} />
+            )}
+
+            {tab === 'messages' && (
+              <BackOfficeMessagesView session={session} outlets={outlets} />
             )}
 
             {tab === 'reports' && (

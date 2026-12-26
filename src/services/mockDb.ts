@@ -39,7 +39,12 @@ class MockDatabaseStore {
       const raw = window.localStorage.getItem(DB_STORAGE_KEY);
       if (raw) {
         try {
-          this.db = JSON.parse(raw) as MockDatabase;
+          const parsed = JSON.parse(raw) as MockDatabase;
+          // Databases persisted by older builds predate the contact inbox.
+          if (!Array.isArray(parsed.contactMessages)) {
+            parsed.contactMessages = createSeedDatabase().contactMessages;
+          }
+          this.db = parsed;
           return this.db;
         } catch {
           // Fall through to re-seed if corrupted

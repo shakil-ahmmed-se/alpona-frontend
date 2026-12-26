@@ -408,3 +408,89 @@ export interface WishlistItem {
   productId: string;
   createdAt: string;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Customer contact inbox                                                     */
+/* -------------------------------------------------------------------------- */
+
+export const CONTACT_MESSAGE_STATUSES = [
+  'NEW',
+  'IN_PROGRESS',
+  'RESOLVED',
+  'CLOSED',
+] as const;
+
+export type ContactMessageStatus = (typeof CONTACT_MESSAGE_STATUSES)[number];
+
+export interface ContactMessage {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  subject: string;
+  message: string;
+  branchId: string | null;
+  branchNameEn?: string | null;
+  branchNameBn?: string | null;
+  status: ContactMessageStatus;
+  assignedTo: string | null;
+  assignedToName?: string | null;
+  adminNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContactMessageSummary {
+  total: number;
+  new: number;
+  inProgress: number;
+  resolved: number;
+  closed: number;
+}
+
+export interface ContactMessageListResult {
+  items: ContactMessage[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  summary: ContactMessageSummary;
+}
+
+export interface ContactMessageSubmitInput {
+  name: string;
+  email: string;
+  phone: string;
+  subject: string;
+  message: string;
+  branchId?: string | null;
+}
+
+export interface ContactMessageSubmitResult {
+  id: string;
+  status: ContactMessageStatus;
+  subject: string;
+  createdAt: string;
+}
+
+export interface ContactMessageAdminFilters {
+  status?: ContactMessageStatus | 'ALL';
+  /** Outlet id, 'ALL', or 'UNASSIGNED' (admin-only global inbox). */
+  branchId?: string;
+  /** Staff user id or 'UNASSIGNED'. */
+  assignedTo?: string;
+  query?: string;
+  /** ISO date (YYYY-MM-DD or full timestamp). */
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface ContactAssignee {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  outletIds: string[];
+}

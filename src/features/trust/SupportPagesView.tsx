@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -22,6 +22,7 @@ import { repositories } from '../../services/repositories';
 import { ErrorBanner } from '../../shared/ui/Primitives';
 import type { Outlet } from '../../shared/types/domain';
 import type { SupportPageSlug } from '../auth-rbac/authHelpers';
+import { ContactForm } from './ContactForm';
 import {
   FAQ_ITEMS,
   POLICY_DOCUMENTS,
@@ -50,12 +51,6 @@ export function SupportPagesView({
   const [openFaqId, setOpenFaqId] = useState<string>(FAQ_ITEMS[0].id);
 
   const [copiedPhone, setCopiedPhone] = useState(false);
-  const [msgName, setMsgName] = useState('');
-  const [msgContact, setMsgContact] = useState('');
-  const [msgBody, setMsgBody] = useState('');
-  const [msgError, setMsgError] = useState<string | null>(null);
-  const [msgSent, setMsgSent] = useState(false);
-
   const loadOutlets = () => {
     setOutletsLoading(true);
     setOutletsError(null);
@@ -106,19 +101,6 @@ export function SupportPagesView({
     window.setTimeout(() => setCopiedPhone(false), 2000);
   };
 
-  const handleMessageSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    setMsgError(null);
-    if (!msgName.trim() || msgContact.trim().length < 5 || msgBody.trim().length < 6) {
-      setMsgError(dict.trust.messageError);
-      return;
-    }
-    setMsgSent(true);
-    setMsgName('');
-    setMsgContact('');
-    setMsgBody('');
-  };
-
   const policyDoc =
     activePage !== 'contact' && activePage !== 'faq' ? POLICY_DOCUMENTS[activePage] : null;
 
@@ -160,156 +142,89 @@ export function SupportPagesView({
       </nav>
 
       {activePage === 'contact' && (
-        <div className="space-y-8">
-          <div className="grid gap-6 lg:grid-cols-12 items-stretch">
-            <div className="lg:col-span-5 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-              <div className="flex items-center gap-2">
-                <MessageCircle className="w-5 h-5 text-teal-700" />
-                <h2 className="text-base font-semibold text-stone-900">
+        <div className="space-y-10">
+          <div className="grid items-stretch gap-6 lg:grid-cols-12">
+            <section className="flex flex-col gap-5 border border-line bg-canvas p-6 lg:col-span-5">
+              <div className="space-y-2">
+                <p className="storefront-eyebrow text-wine">{dict.trust.navContact}</p>
+                <h2 className="text-2xl font-semibold leading-tight text-primary">
                   {dict.trust.directSupportHeading}
                 </h2>
+                <p className="text-sm leading-relaxed text-secondary">
+                  {dict.trust.directSupportBody}
+                </p>
               </div>
-              <p className="text-sm text-stone-600 leading-relaxed">
-                {dict.trust.directSupportBody}
-              </p>
 
-              <div className="space-y-2.5 text-sm text-stone-700 pt-1">
-                <div className="flex items-center justify-between gap-3 rounded-lg bg-stone-50 border border-stone-200 px-3.5 py-2.5">
-                  <span className="flex items-center gap-2 font-mono text-xs text-stone-900">
-                    <Phone className="w-3.5 h-3.5 text-teal-700" />
+              <div className="space-y-2.5 text-sm text-primary">
+                <div className="flex items-center justify-between gap-3 border border-line bg-surface px-3.5 py-3">
+                  <span className="flex items-center gap-2 font-mono text-xs text-primary">
+                    <Phone className="h-3.5 w-3.5 text-wine" aria-hidden="true" />
                     {SUPPORT_CHANNELS.whatsappDisplay}
                   </span>
                   <button
                     type="button"
                     onClick={handleCopySupportPhone}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-wine hover:text-wine-deep cursor-pointer"
                   >
-                    {copiedPhone ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedPhone ? (
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
                     <span>{copiedPhone ? dict.trust.numberCopied : dict.trust.copyNumber}</span>
                   </button>
                 </div>
 
                 <a
                   href={`mailto:${SUPPORT_CHANNELS.email}`}
-                  className="flex items-center gap-2 rounded-lg bg-stone-50 border border-stone-200 px-3.5 py-2.5 text-xs text-stone-800 hover:border-teal-700 transition-colors"
+                  className="flex items-center gap-2 border border-line bg-surface px-3.5 py-3 text-xs text-primary transition-colors hover:border-line-strong"
                 >
-                  <Mail className="w-3.5 h-3.5 text-teal-700" />
+                  <Mail className="h-3.5 w-3.5 text-wine" aria-hidden="true" />
                   <span>{SUPPORT_CHANNELS.email}</span>
                 </a>
 
-                <p className="flex items-center gap-2 text-xs text-stone-500 px-1">
-                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                <p className="flex items-center gap-2 px-1 text-xs text-muted">
+                  <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{locale === 'bn' ? SUPPORT_CHANNELS.hoursBn : SUPPORT_CHANNELS.hoursEn}</span>
                 </p>
               </div>
 
-              <div className="flex flex-wrap gap-2.5 pt-2">
+              <div className="mt-auto flex flex-wrap gap-2.5 pt-2">
                 <a
                   href={whatsappHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
+                  className="btn btn-primary"
                 >
-                  <MessageCircle className="w-4 h-4" />
+                  <MessageCircle className="h-4 w-4" aria-hidden="true" />
                   <span>{dict.trust.whatsappCta}</span>
                 </a>
-                <button
-                  type="button"
-                  onClick={onTrackOrder}
-                  className="px-4 py-2.5 text-xs font-medium text-stone-800 bg-white border border-stone-300 hover:border-stone-400 rounded-lg cursor-pointer"
-                >
+                <button type="button" onClick={onTrackOrder} className="btn btn-secondary">
                   {dict.actions.trackOrderBtn}
                 </button>
               </div>
-            </div>
+            </section>
 
-            <form
-              onSubmit={handleMessageSubmit}
-              className="lg:col-span-7 bg-white border border-stone-200 rounded-xl p-6 space-y-4"
-            >
-              <h2 className="text-base font-semibold text-stone-900">
-                {dict.trust.messageFormHeading}
-              </h2>
-
-              {msgSent && (
-                <div
-                  role="status"
-                  className="rounded-lg border border-teal-200 bg-teal-50 p-3.5 text-xs text-teal-900 space-y-0.5"
-                >
-                  <p className="font-semibold">{dict.trust.messageSuccessTitle}</p>
-                  <p>{dict.trust.messageSuccessBody}</p>
-                </div>
-              )}
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="support-name" className="block text-xs font-medium text-stone-600 mb-1.5">
-                    {dict.trust.messageName}
-                  </label>
-                  <input
-                    id="support-name"
-                    type="text"
-                    required
-                    value={msgName}
-                    onChange={(e) => {
-                      setMsgName(e.target.value);
-                      if (msgSent) setMsgSent(false);
-                    }}
-                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="support-contact" className="block text-xs font-medium text-stone-600 mb-1.5">
-                    {dict.trust.messageContact}
-                  </label>
-                  <input
-                    id="support-contact"
-                    type="text"
-                    required
-                    value={msgContact}
-                    onChange={(e) => setMsgContact(e.target.value)}
-                    placeholder="017XXXXXXXX / email"
-                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="support-body" className="block text-xs font-medium text-stone-600 mb-1.5">
-                  {dict.trust.messageBody}
-                </label>
-                <textarea
-                  id="support-body"
-                  rows={4}
-                  required
-                  value={msgBody}
-                  onChange={(e) => setMsgBody(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
-                />
-              </div>
-
-              {msgError && (
-                <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3">
-                  {msgError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                className="px-5 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
-              >
-                {dict.trust.messageSubmit}
-              </button>
-            </form>
+            <ContactForm
+              outlets={outlets}
+              outletsLoading={outletsLoading}
+              outletsError={outletsError}
+              onRetryOutlets={loadOutlets}
+            />
           </div>
 
           <section className="space-y-4">
-            <h2 className="text-lg font-semibold text-stone-900">{dict.trust.outletsHeading}</h2>
+            <div className="flex items-baseline justify-between gap-4 border-b border-line pb-3">
+              <h2 className="text-xl font-semibold text-primary">{dict.trust.outletsHeading}</h2>
+              <span className="text-xs tabular-nums text-muted">
+                {outlets.length > 0 ? String(outlets.length).padStart(2, '0') : ''}
+              </span>
+            </div>
 
             {outletsLoading && (
-              <div className="grid gap-4 sm:grid-cols-3" aria-busy="true">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
                 {[0, 1, 2].map((idx) => (
-                  <div key={idx} className="h-36 bg-stone-200 rounded-xl animate-pulse" />
+                  <div key={idx} className="h-36 animate-pulse border border-line bg-surface-strong" />
                 ))}
               </div>
             )}
@@ -324,28 +239,28 @@ export function SupportPagesView({
             )}
 
             {!outletsLoading && !outletsError && (
-              <div className="grid gap-4 md:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {outlets.map((outlet) => (
                   <article
                     key={outlet.id}
-                    className="bg-white border border-stone-200 rounded-xl p-5 space-y-2.5"
+                    className="flex flex-col gap-2.5 border border-line bg-canvas p-5"
                   >
-                    <h3 className="text-sm font-semibold text-stone-900">
+                    <h3 className="text-base font-semibold text-primary">
                       {locale === 'bn' ? outlet.nameBn : outlet.nameEn}
                     </h3>
-                    <p className="text-xs text-stone-600 flex items-start gap-2 leading-relaxed">
-                      <MapPin className="w-3.5 h-3.5 text-teal-700 shrink-0 mt-0.5" />
+                    <p className="flex items-start gap-2 text-xs leading-relaxed text-secondary">
+                      <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-wine" aria-hidden="true" />
                       <span>{outlet.address}</span>
                     </p>
-                    <p className="text-xs text-stone-600 flex items-center gap-2">
-                      <Clock className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                    <p className="flex items-center gap-2 text-xs text-secondary">
+                      <Clock className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
                       <span>{outlet.hours}</span>
                     </p>
                     <a
                       href={`tel:${outlet.phone}`}
-                      className="inline-flex items-center gap-1.5 text-xs font-mono font-medium text-teal-700 hover:text-teal-800 pt-1"
+                      className="mt-auto inline-flex items-center gap-1.5 pt-1 font-mono text-xs font-medium text-wine hover:text-wine-deep"
                     >
-                      <Phone className="w-3.5 h-3.5" />
+                      <Phone className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{outlet.phone}</span>
                     </a>
                   </article>

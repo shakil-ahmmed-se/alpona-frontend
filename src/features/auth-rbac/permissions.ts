@@ -42,6 +42,10 @@ export const PERMISSIONS = [
   // Marketing module extensions (kept in sync with backend auth.types.ts).
   'coupons:write',
   'reviews:moderate',
+  // Customer contact inbox (branch-scoped on the backend).
+  'contact:read',
+  'contact:update',
+  'contact:assign',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -69,6 +73,8 @@ export const ROLE_PERMISSIONS: Record<Role, ReadonlyArray<Permission>> = {
     'customer:read',
     'report:view:sales_own',
     'courier:book',
+    'contact:read',
+    'contact:update',
   ],
   [Role.Manager]: [
     'catalog:read',
@@ -97,6 +103,9 @@ export const ROLE_PERMISSIONS: Record<Role, ReadonlyArray<Permission>> = {
     'courier:book',
     'coupons:write',
     'reviews:moderate',
+    'contact:read',
+    'contact:update',
+    'contact:assign',
   ],
   [Role.Admin]: [...PERMISSIONS],
 };
