@@ -26,8 +26,9 @@ export function ProductImageFrame({
   fetchPriority?: 'high' | 'low' | 'auto';
 }) {
   const [failed, setFailed] = useState(false);
+  const unusablePlaceholder = /cdn\.alpona\.example/i.test(src);
 
-  if (failed || !src) {
+  if (failed || !src || unusablePlaceholder) {
     return (
       <div
         style={style}

@@ -24,6 +24,7 @@ import {
   type ValidatedCartLine,
 } from './cartMath';
 
+import { useAuth } from '../../app/authContext';
 import { repositories } from '../../services/repositories';
 import type { CartValidateResult } from '../../services/repositories/interfaces';
 
@@ -119,10 +120,10 @@ function defaultCartState(): StoredCartState {
   };
 }
 
-function loadStoredCart(): StoredCartState {
+function loadStoredCart(key: string): StoredCartState {
   const fallback = defaultCartState();
   if (typeof window !== 'undefined' && window.localStorage) {
-    const raw = window.localStorage.getItem(CART_STORAGE_KEY);
+    const raw = window.localStorage.getItem(key);
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as Partial<StoredCartState>;
@@ -149,7 +150,9 @@ function extractErrorMessage(err: unknown): string {
 }
 
 export function CartProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<StoredCartState>(loadStoredCart);
+  const { session } = useAuth();
+  const cartKey = session ? `alpona_cart_v1_${session.userId}` : 'alpona_cart_v1_guest';
+  const [state, setState] = useState<StoredCartState>(() => loadStoredCart(cartKey));
   const [drawerOpen, setDrawerOpenState] = useState(false);
   const [lastRemoved, setLastRemoved] = useState<RemovedCartSnapshot | null>(null);
   const [validationTick, setValidationTick] = useState(0);
@@ -164,10 +167,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const isApi = repositories.dataSource === 'api';
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(state));
-    }
-  }, [state]);
+    setState(loadStoredCart(cartKey));
+  }, [cartKey]);
 
   // Load outlets + delivery zones from the active data source.
   useEffect(() => {

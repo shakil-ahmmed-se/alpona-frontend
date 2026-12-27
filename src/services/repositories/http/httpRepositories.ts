@@ -131,14 +131,26 @@ export function invalidateApiCache(prefix?: string): void {
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const token = mockDbStore.loadSession()?.token;
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
+  const method = String(init?.method ?? 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 3 : 1;
+  let res: Response | undefined;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      res = await fetch(`${API_BASE}${path}`, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(init?.headers ?? {}),
+        },
+      });
+      if (res.ok || res.status < 500 || attempt === maxAttempts) break;
+    } catch (error) {
+      if (attempt === maxAttempts) throw error;
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 250 * 2 ** (attempt - 1)));
+  }
+  if (!res) throw new Error('Network request failed');
   if (res.status === 401 && token) {
     mockDbStore.saveSession(null);
   }

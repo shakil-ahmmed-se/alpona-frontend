@@ -33,6 +33,7 @@ import {
 } from '../../shared/types/domain';
 import { EmptyState, ProductImageFrame } from '../../shared/ui/Primitives';
 import { useCart } from '../cart/CartContext';
+import { useToast } from '../../shared/ui/ToastProvider';
 import {
   getPaymentChannelOption,
   normalizeBdPhone,
@@ -62,6 +63,7 @@ function makeUuid(): string {
 
 export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) {
   const { locale, dict, formatPrice, formatCount } = useI18n();
+  const { toast } = useToast();
   const { session } = useAuth();
   const {
     items,
@@ -160,25 +162,28 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
     const params = new URLSearchParams(window.location.search);
     const payment = params.get('payment');
     const orderId = params.get('orderId');
+    const resultToken = params.get('resultToken');
     if (!payment) return;
 
     if (payment === 'fail' || payment === 'cancel' || payment === 'pending') {
       setGatewayResult(payment);
+      toast(payment === 'fail' ? 'Payment failed' : payment === 'cancel' ? 'Payment cancelled' : 'Payment is pending confirmation', payment === 'pending' ? 'info' : 'error');
       return;
     }
 
-    if (payment === 'success' && orderId) {
+    if (payment === 'success' && resultToken) {
       let alive = true;
-      const loadOrder = session
-        ? repositories.orders.getById(session, orderId)
-        : fetch(
-            `${
-              (typeof import.meta !== 'undefined' &&
-                (import.meta as unknown as { env?: Record<string, string> }).env
-                  ?.VITE_API_BASE_URL) ||
-              '/api/v1'
-            }/orders/${encodeURIComponent(orderId)}/payment-result`,
-          ).then((r) => (r.ok ? (r.json() as Promise<Order>) : null));
+      // Gateway callbacks do not carry the customer JWT. Use the narrowly
+      // scoped endpoint that only returns already-paid orders, even when a
+      // stale/different customer session exists in the browser.
+      const loadOrder = fetch(
+        `${
+          (typeof import.meta !== 'undefined' &&
+            (import.meta as unknown as { env?: Record<string, string> }).env
+              ?.VITE_API_BASE_URL) ||
+          '/api/v1'
+        }/orders/payment-result?token=${encodeURIComponent(resultToken)}`,
+      ).then((r) => (r.ok ? (r.json() as Promise<Order>) : null));
 
       void loadOrder
         .then((order) => {
@@ -392,9 +397,9 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
       return;
     }
     let cancelled = false;
-    const load = session
-      ? repositories.orders.getOrderBundle(session, confirmedOrderId)
-      : repositories.orders.trackByOrderNumber(confirmedOrderNumber, confirmedOrderPhone);
+    // SSLCommerz returns without the customer JWT. Use the public tracking
+    // lookup for the confirmation bundle instead of the protected bundle API.
+    const load = repositories.orders.trackByOrderNumber(confirmedOrderNumber, confirmedOrderPhone);
     void load
       .then((bundle) => {
         if (!cancelled && bundle) setConfirmedBundle(bundle);
@@ -430,9 +435,9 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
 
     return (
       <div className="max-w-2xl mx-auto space-y-6">
-        <div className="bg-white border border-stone-200 rounded-xl p-6 sm:p-8 space-y-5">
+        <div className="bg-white border border-emerald-200 rounded-2xl p-6 sm:p-8 space-y-5 shadow-sm">
           <div className="flex items-start gap-3">
-            <CheckCircle2 className="w-7 h-7 text-teal-700 shrink-0 mt-0.5" />
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 shrink-0"><CheckCircle2 className="w-7 h-7 text-emerald-700" /></div>
             <div className="space-y-1">
               <h1 className="text-2xl font-semibold text-stone-900">
                 {dict.payment.confirmedTitle}
@@ -592,9 +597,11 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
       : gatewayResult === 'cancel'
         ? 'You cancelled the payment. You can return to your bag and try again.'
         : 'We are still waiting for payment confirmation. Please check your order status shortly.';
-    return <div className="max-w-xl mx-auto mt-12 rounded-xl border border-amber-200 bg-white p-8 text-center shadow-sm">
-      <h1 className="text-2xl font-semibold text-stone-900">{title}</h1>
-      <p className="mt-3 text-sm text-stone-600">{message}</p>
+    const failed = gatewayResult === 'fail';
+    return <div className={`max-w-xl mx-auto mt-12 rounded-2xl border bg-white p-8 text-center shadow-sm ${failed ? 'border-rose-200' : 'border-amber-200'}`}>
+      <div className={`mx-auto flex h-16 w-16 items-center justify-center rounded-full text-3xl ${failed ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'}`}>{failed ? '×' : '!'}</div>
+      <h1 className="mt-5 text-2xl font-semibold text-stone-900">{title}</h1>
+      <p className="mt-3 text-sm leading-6 text-stone-600">{message}</p>
       <button type="button" onClick={() => { setGatewayResult(null); window.history.replaceState({}, '', '/checkout'); }} className="mt-6 rounded-lg bg-stone-900 px-5 py-3 text-sm font-semibold text-white">Return to checkout</button>
     </div>;
   }

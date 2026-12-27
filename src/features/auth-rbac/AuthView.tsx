@@ -21,6 +21,7 @@ import {
 } from './authHelpers';
 import { FacebookBrandIcon, GoogleBrandIcon } from './BrandIcons';
 import { CustomerAccountPanel } from './CustomerAccountPanel';
+import { useToast } from '../../shared/ui/ToastProvider';
 
 type AuthMethodTab = 'otp' | 'email';
 type SocialProvider = 'google' | 'facebook';
@@ -40,6 +41,7 @@ const BACKEND_DEMO_CREDENTIALS = [
 export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
   const { session, login, loginWithGoogleCode, loginWithFacebookCode, logout } = useAuth();
   const { dict } = useI18n();
+  const { toast } = useToast();
   const isApiMode = repositories.dataSource === 'api';
   const credentials = isApiMode ? BACKEND_DEMO_CREDENTIALS : mockDbStore.getDb().credentials;
 
@@ -71,6 +73,14 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
   useEffect(() => {
     if (oauthHandledRef.current || typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
+    // Facebook may return only the legacy #_=_ marker after a successful
+    // redirect. Remove it and give the customer immediate feedback.
+    if (!params.toString() && window.location.hash === '#_=_' ) {
+      oauthHandledRef.current = true;
+      window.history.replaceState({}, '', window.location.pathname);
+      setSocialNotice('facebook');
+      return;
+    }
     const provider: SocialProvider | null =
       params.has('google_code') || params.has('google_error')
         ? 'google'
@@ -90,8 +100,12 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
     window.history.replaceState(
       {},
       '',
-      `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`,
+      `${window.location.pathname}${remaining ? `?${remaining}` : ''}`,
     );
+    // Facebook appends "#_=_"; drop any leftover hash.
+    if (window.location.hash) {
+      window.history.replaceState({}, '', window.location.pathname + (remaining ? `?${remaining}` : ''));
+    }
 
     const authCopy = dict.auth;
     const resolveErrorMessage = (): string => {
@@ -121,6 +135,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
 
     if (errorCode) {
       setSocialError({ provider, message: resolveErrorMessage() });
+      toast(resolveErrorMessage(), 'error');
       setSocialCompleting(null);
       return;
     }
@@ -132,6 +147,8 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
       provider === 'google' ? loginWithGoogleCode(code) : loginWithFacebookCode(code);
     exchange
       .then((next) => {
+        setSocialNotice(provider);
+        toast(provider === 'google' ? 'Google sign-in successful' : 'Facebook sign-in successful', 'success');
         onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
       })
       .catch(() => {
@@ -140,6 +157,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
           message:
             provider === 'google' ? authCopy.googleFailed : authCopy.facebookFailed,
         });
+        toast(provider === 'google' ? authCopy.googleFailed : authCopy.facebookFailed, 'error');
       })
       .finally(() => {
         setSocialCompleting(null);
