@@ -65,6 +65,8 @@ import {
   type ContactMessageSubmitInput,
   type ContactMessageSubmitResult,
   type Coupon,
+  type Campaign,
+  type CampaignCreateInput,
   type Customer,
   type CustomerAddress,
   type DeliveryZone,
@@ -2174,6 +2176,121 @@ export class MockSettingsRepository implements SettingsRepository {
     if (idx === -1) throw new Error('Coupon not found');
     db.coupons.splice(idx, 1);
     mockDbStore.persist();
+  }
+
+  async listCampaignsAdmin(): Promise<Campaign[]> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    return [...db.campaigns].sort(
+      (a, b) => b.displayPriority - a.displayPriority || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
+  }
+
+  async getCampaign(campaignId: string): Promise<Campaign> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    const c = db.campaigns.find((x) => x.id === campaignId);
+    if (!c) throw new Error('Campaign not found');
+    return { ...c };
+  }
+
+  async createCampaign(auth: AuthContext, input: CampaignCreateInput): Promise<Campaign> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    if (valid.user.role !== Role.Admin && valid.user.role !== Role.Manager) {
+      throw new AuthorizationError('Forbidden: campaign management requires manager or admin');
+    }
+    const db = mockDbStore.getDb();
+    const now = new Date().toISOString();
+    const campaign: Campaign = {
+      id: `cmp-${Date.now().toString().slice(-6)}`,
+      nameEn: input.nameEn,
+      nameBn: input.nameBn ?? input.nameEn,
+      descriptionEn: input.descriptionEn ?? null,
+      descriptionBn: input.descriptionBn ?? null,
+      imageUrl: input.imageUrl,
+      ctaText: input.ctaText ?? 'Shop Now',
+      ctaUrl: input.ctaUrl ?? '/',
+      startDate: input.startDate,
+      endDate: input.endDate,
+      displayPriority: input.displayPriority ?? 0,
+      displayFrequency: input.displayFrequency ?? 'every_visit',
+      autoplayEnabled: input.autoplayEnabled ?? true,
+      autoplayInterval: input.autoplayInterval ?? 5000,
+      status: input.status ?? 'draft',
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.campaigns.push(campaign);
+    mockDbStore.persist();
+    return { ...campaign };
+  }
+
+  async updateCampaign(
+    auth: AuthContext,
+    campaignId: string,
+    patch: Partial<CampaignCreateInput>,
+  ): Promise<Campaign> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    if (valid.user.role !== Role.Admin && valid.user.role !== Role.Manager) {
+      throw new AuthorizationError('Forbidden: campaign management requires manager or admin');
+    }
+    const db = mockDbStore.getDb();
+    const idx = db.campaigns.findIndex((c) => c.id === campaignId);
+    if (idx === -1) throw new Error('Campaign not found');
+    const updated = { ...db.campaigns[idx], ...patch, updatedAt: new Date().toISOString() };
+    db.campaigns[idx] = updated;
+    mockDbStore.persist();
+    return { ...updated };
+  }
+
+  async setCampaignStatus(
+    auth: AuthContext,
+    campaignId: string,
+    status: Campaign['status'],
+  ): Promise<Campaign> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    if (valid.user.role !== Role.Admin && valid.user.role !== Role.Manager) {
+      throw new AuthorizationError('Forbidden: campaign management requires manager or admin');
+    }
+    const db = mockDbStore.getDb();
+    const idx = db.campaigns.findIndex((c) => c.id === campaignId);
+    if (idx === -1) throw new Error('Campaign not found');
+    const updated = { ...db.campaigns[idx], status, updatedAt: new Date().toISOString() };
+    db.campaigns[idx] = updated;
+    mockDbStore.persist();
+    return { ...updated };
+  }
+
+  async deleteCampaign(auth: AuthContext, campaignId: string): Promise<void> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    if (valid.user.role !== Role.Admin && valid.user.role !== Role.Manager) {
+      throw new AuthorizationError('Forbidden: campaign management requires manager or admin');
+    }
+    const db = mockDbStore.getDb();
+    const idx = db.campaigns.findIndex((c) => c.id === campaignId);
+    if (idx === -1) throw new Error('Campaign not found');
+    db.campaigns.splice(idx, 1);
+    mockDbStore.persist();
+  }
+
+  async listActiveStorefrontCampaigns(): Promise<Campaign[]> {
+    await mockDbStore.simulateNetwork(false);
+    const now = new Date().toISOString();
+    const db = mockDbStore.getDb();
+    return db.campaigns
+      .filter(
+        (c) =>
+          c.status === 'published' &&
+          c.startDate <= now &&
+          c.endDate >= now,
+      )
+      .sort(
+        (a, b) => b.displayPriority - a.displayPriority || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      );
   }
 
   async updateDeliveryZone(

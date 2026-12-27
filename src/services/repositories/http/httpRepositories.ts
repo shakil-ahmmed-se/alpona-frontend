@@ -27,6 +27,8 @@ import type {
   ContactMessageSubmitInput,
   ContactMessageSubmitResult,
   Coupon,
+  Campaign,
+  CampaignCreateInput,
   Customer,
   CustomerAddress,
   DeliveryZone,
@@ -589,6 +591,28 @@ function mapBackendCoupon(c: any): Coupon {
     usedCount: Number(c.usedCount ?? 0),
     expiresAt: c.expiresAt ?? new Date(Date.now() + 365 * 864e5).toISOString(),
     isActive: Boolean(c.isActive),
+  };
+}
+
+function mapBackendCampaign(c: any): Campaign {
+  return {
+    id: c.id,
+    nameEn: c.nameEn ?? c.name_en ?? '',
+    nameBn: c.nameBn ?? c.name_bn ?? '',
+    descriptionEn: c.descriptionEn ?? c.description_en ?? null,
+    descriptionBn: c.descriptionBn ?? c.description_bn ?? null,
+    imageUrl: c.imageUrl ?? c.image_url ?? '',
+    ctaText: c.ctaText ?? c.cta_text ?? 'Shop Now',
+    ctaUrl: c.ctaUrl ?? c.cta_url ?? '/',
+    startDate: c.startDate ?? c.start_date ?? new Date().toISOString(),
+    endDate: c.endDate ?? c.end_date ?? new Date().toISOString(),
+    displayPriority: Number(c.displayPriority ?? c.display_priority ?? 0),
+    displayFrequency: c.displayFrequency ?? c.display_frequency ?? 'every_visit',
+    autoplayEnabled: Boolean(c.autoplayEnabled ?? c.autoplay_enabled ?? true),
+    autoplayInterval: Number(c.autoplayInterval ?? c.autoplay_interval ?? 5000),
+    status: c.status ?? 'draft',
+    createdAt: c.createdAt ?? c.created_at ?? new Date().toISOString(),
+    updatedAt: c.updatedAt ?? c.updated_at ?? new Date().toISOString(),
   };
 }
 
@@ -1640,6 +1664,72 @@ export class HttpSettingsRepository implements SettingsRepository {
 
   async deleteCoupon(auth: AuthContext, couponId: string): Promise<void> {
     await requestJson(`/coupons/${encodeURIComponent(couponId)}`, { method: 'DELETE' });
+  }
+
+  async listCampaignsAdmin(): Promise<Campaign[]> {
+    const raw = await requestJson<any[]>('/campaigns/admin');
+    return (raw ?? []).map(mapBackendCampaign);
+  }
+
+  async getCampaign(campaignId: string): Promise<Campaign> {
+    const raw = await requestJson<any>(`/campaigns/${encodeURIComponent(campaignId)}`);
+    return mapBackendCampaign(raw);
+  }
+
+  async createCampaign(auth: AuthContext, input: CampaignCreateInput): Promise<Campaign> {
+    const raw = await requestJson<any>('/campaigns', {
+      method: 'POST',
+      body: JSON.stringify({
+        nameEn: input.nameEn,
+        nameBn: input.nameBn ?? input.nameEn,
+        descriptionEn: input.descriptionEn ?? '',
+        descriptionBn: input.descriptionBn ?? '',
+        imageUrl: input.imageUrl,
+        ctaText: input.ctaText ?? 'Shop Now',
+        ctaUrl: input.ctaUrl ?? '/',
+        startDate: input.startDate,
+        endDate: input.endDate,
+        displayPriority: input.displayPriority ?? 0,
+        displayFrequency: input.displayFrequency ?? 'every_visit',
+        autoplayEnabled: input.autoplayEnabled ?? true,
+        autoplayInterval: input.autoplayInterval ?? 5000,
+        status: input.status ?? 'draft',
+      }),
+    });
+    return mapBackendCampaign(raw);
+  }
+
+  async updateCampaign(
+    auth: AuthContext,
+    campaignId: string,
+    patch: Partial<CampaignCreateInput>,
+  ): Promise<Campaign> {
+    const raw = await requestJson<any>(`/campaigns/${encodeURIComponent(campaignId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return mapBackendCampaign(raw);
+  }
+
+  async setCampaignStatus(
+    auth: AuthContext,
+    campaignId: string,
+    status: Campaign['status'],
+  ): Promise<Campaign> {
+    const raw = await requestJson<any>(`/campaigns/${encodeURIComponent(campaignId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    return mapBackendCampaign(raw);
+  }
+
+  async deleteCampaign(auth: AuthContext, campaignId: string): Promise<void> {
+    await requestJson(`/campaigns/${encodeURIComponent(campaignId)}`, { method: 'DELETE' });
+  }
+
+  async listActiveStorefrontCampaigns(): Promise<Campaign[]> {
+    const raw = await requestJson<any[]>('/storefront/campaigns/active');
+    return (raw ?? []).map(mapBackendCampaign);
   }
 }
 

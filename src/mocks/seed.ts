@@ -17,6 +17,7 @@ import {
   type Category,
   type ContactMessage,
   type Coupon,
+  type Campaign,
   type Customer,
   type CustomerAddress,
   type DeliveryZone,
@@ -62,6 +63,7 @@ export interface MockDatabase {
   addresses: CustomerAddress[];
   deliveryZones: DeliveryZone[];
   coupons: Coupon[];
+  campaigns: Campaign[];
   orders: Order[];
   payments: PaymentAttempt[];
   invoices: Invoice[];
@@ -504,6 +506,46 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
     },
   ];
 
+  const campaigns: Campaign[] = [
+    {
+      id: 'cmp-eid-promo',
+      nameEn: 'Eid Collection Launch',
+      nameBn: 'ঈদ সংগ্রহ lanzamiento',
+      descriptionEn: 'Celebrate Eid with our new festive collection.',
+      descriptionBn: 'ঈদ উদযাপন করুন আমাদের নতুন উৎসব সংগ্রহ দিয়ে।',
+      imageUrl: '/src/assets/images/hero_alpona_atelier_1797252664271.jpg',
+      ctaText: 'Shop Eid Collection',
+      ctaUrl: '/shop?category=panjabi',
+      startDate: '2026-01-01T00:00:00.000Z',
+      endDate: '2027-12-31T23:59:59.000Z',
+      displayPriority: 10,
+      displayFrequency: 'once_per_day',
+      autoplayEnabled: true,
+      autoplayInterval: 5000,
+      status: 'published',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+    {
+      id: 'cmp-winter-sale',
+      nameEn: 'Winter Clearance',
+      nameBn: 'শীতকালীন ক্লিয়ারেন্স',
+      descriptionEn: 'Up to 40% off winter styles.',
+      imageUrl: '/src/assets/images/hero_alpona_atelier_1797252664271.jpg',
+      ctaText: 'Shop Sale',
+      ctaUrl: '/shop?sale=true',
+      startDate: '2026-12-01T00:00:00.000Z',
+      endDate: '2027-02-28T23:59:59.000Z',
+      displayPriority: 5,
+      displayFrequency: 'every_visit',
+      autoplayEnabled: false,
+      autoplayInterval: 5000,
+      status: 'published',
+      createdAt: '2026-11-01T00:00:00.000Z',
+      updatedAt: '2026-11-01T00:00:00.000Z',
+    },
+  ];
+
   const channels = [
     OrderChannel.Web,
     OrderChannel.Pos,
@@ -855,6 +897,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
     addresses,
     deliveryZones,
     coupons,
+    campaigns,
     orders,
     payments,
     invoices,

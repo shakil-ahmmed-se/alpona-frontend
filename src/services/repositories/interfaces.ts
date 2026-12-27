@@ -16,6 +16,8 @@ import type {
   ContactMessageSubmitResult,
   CourierPartner,
   Coupon,
+  Campaign,
+  CampaignCreateInput,
   Customer,
   CustomerAddress,
   DeliveryZone,
@@ -247,6 +249,15 @@ export interface SettingsRepository {
   createCoupon(auth: AuthContext, input: CouponCreateInput): Promise<Coupon>;
   setCouponActive(auth: AuthContext, couponId: string, isActive: boolean): Promise<Coupon>;
   deleteCoupon(auth: AuthContext, couponId: string): Promise<void>;
+
+  /* Promotional campaigns */
+  listCampaignsAdmin(): Promise<Campaign[]>;
+  getCampaign(campaignId: string): Promise<Campaign>;
+  createCampaign(auth: AuthContext, input: CampaignCreateInput): Promise<Campaign>;
+  updateCampaign(auth: AuthContext, campaignId: string, patch: Partial<CampaignCreateInput>): Promise<Campaign>;
+  setCampaignStatus(auth: AuthContext, campaignId: string, status: Campaign['status']): Promise<Campaign>;
+  deleteCampaign(auth: AuthContext, campaignId: string): Promise<void>;
+  listActiveStorefrontCampaigns(): Promise<Campaign[]>;
 }
 
 export interface CouponCreateInput {

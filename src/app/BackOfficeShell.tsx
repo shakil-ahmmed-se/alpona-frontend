@@ -11,6 +11,7 @@ import {
   CreditCard,
   LayoutDashboard,
   Layers,
+  Megaphone,
   MessageSquare,
   Package,
   ScrollText,
@@ -22,6 +23,7 @@ import {
 import { useAuth, useCan } from './authContext';
 import { useI18n } from './i18n';
 import type { Permission } from '../features/auth-rbac/permissions';
+import { BackOfficeCampaignsView } from '../features/backoffice/BackOfficeCampaignsView';
 import { BackOfficeAuditView } from '../features/backoffice/BackOfficeAuditView';
 import { BackOfficeCatalogView } from '../features/backoffice/BackOfficeCatalogView';
 import { BackOfficeCmsView } from '../features/backoffice/BackOfficeCmsView';
@@ -67,6 +69,7 @@ type BackOfficeTab =
   | 'transfers'
   | 'customers'
   | 'marketing'
+  | 'campaigns'
   | 'cms'
   | 'messages'
   | 'reports'
@@ -127,6 +130,7 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
 
   const canOrders = useCan('order:read:outlet');
   const canCatalogManage = useCan('catalog:update');
+  const canCampaigns = useCan('coupons:write');
   const canInventory = useCan('inventory:read:outlet');
   const canTransfers = useCan('inventory:transfer:request');
   const canCustomers = useCan('customer:read');
@@ -145,6 +149,7 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
     { id: 'transfers', label: dict.backoffice.transfers, allowed: canTransfers, permission: 'inventory:transfer:request', icon: ArrowLeftRight },
     { id: 'customers', label: dict.backoffice.customers, allowed: canCustomers, permission: 'customer:read', icon: Users },
     { id: 'marketing', label: locale === 'bn' ? 'কুপন ও রিভিউ' : 'Coupons & Reviews', allowed: canCatalogManage || canSettings, permission: 'catalog:update', icon: Tag },
+    { id: 'campaigns', label: locale === 'bn' ? 'প্রচার অভিযান' : 'Promotional Campaigns', allowed: canCampaigns, permission: 'coupons:write', icon: Megaphone },
     { id: 'cms', label: locale === 'bn' ? 'সিএমএস ও ব্যানার' : 'CMS & Banners', allowed: canCatalogManage, permission: 'catalog:update', icon: Layers },
     { id: 'messages', label: dict.backoffice.messages, allowed: canMessages, permission: 'contact:read', icon: MessageSquare },
     { id: 'reports', label: dict.backoffice.reports, allowed: canOutletReports || canGlobalReports, permission: 'report:view:outlet', icon: BarChart3 },
@@ -157,7 +162,7 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
     { key: 'workspace', label: null, ids: ['overview'] },
     { key: 'sales', label: dict.backoffice.navGroups.sales, ids: ['orders', 'customers', 'messages'] },
     { key: 'catalog', label: dict.backoffice.navGroups.catalog, ids: ['catalog', 'cms', 'inventory', 'transfers'] },
-    { key: 'insights', label: dict.backoffice.navGroups.insights, ids: ['marketing', 'reports', 'payments'] },
+    { key: 'insights', label: dict.backoffice.navGroups.insights, ids: ['marketing', 'campaigns', 'reports', 'payments'] },
     { key: 'admin', label: dict.backoffice.navGroups.admin, ids: ['audit', 'settings'] },
   ];
 
@@ -546,6 +551,10 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
 
             {tab === 'marketing' && (
               <BackOfficeMarketingView products={products} />
+            )}
+
+            {tab === 'campaigns' && (
+              <BackOfficeCampaignsView onError={(msg) => setErrorMsg(msg)} />
             )}
 
             {tab === 'cms' && (

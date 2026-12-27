@@ -28,6 +28,7 @@ import {
   type CatalogSort,
   type CategorySelectRequest,
 } from './features/catalog/CatalogView';
+import { PromotionalPopup } from './features/catalog/PromotionalPopup';
 import { ProductDetailView } from './features/catalog/ProductDetailView';
 import { saveNewsletterEmail } from './features/catalog/seoAndGrowthHelpers';
 import { WishlistProvider, useWishlist } from './features/catalog/WishlistContext';
@@ -1269,6 +1270,14 @@ function AppShell() {
             )}
           </Suspense>
         </AppErrorBoundary>
+
+        {[
+          'shop',
+          'product',
+          'wishlist',
+          'checkout',
+          'track',
+        ].includes(route) && <PromotionalPopup />}
       </main>
 
       <footer className="mt-auto border-t border-ink/10 bg-ink text-ivory print:hidden">
