@@ -151,7 +151,7 @@ function extractErrorMessage(err: unknown): string {
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const { session } = useAuth();
-  const cartKey = session ? `alpona_cart_v1_${session.userId}` : 'alpona_cart_v1_guest';
+  const cartKey = session ? `alpona_cart_v1_${session.user.id}` : 'alpona_cart_v1_guest';
   const [state, setState] = useState<StoredCartState>(() => loadStoredCart(cartKey));
   const [drawerOpen, setDrawerOpenState] = useState(false);
   const [lastRemoved, setLastRemoved] = useState<RemovedCartSnapshot | null>(null);

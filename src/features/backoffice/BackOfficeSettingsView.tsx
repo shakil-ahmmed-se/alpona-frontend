@@ -44,6 +44,19 @@ export function BackOfficeSettingsView({
     String(platformSettings.codFailBlockThreshold),
   );
   const [ttlStr, setTtlStr] = useState(String(platformSettings.reservationTtlMinutes));
+  const [loginMethods, setLoginMethods] = useState<Record<string, boolean>>({
+    email: true,
+    otp: true,
+    google: true,
+    facebook: true,
+  });
+  const [paymentMethods, setPaymentMethods] = useState<Record<string, boolean>>({
+    cod: true,
+    sslcommerz: true,
+    bkash: true,
+    nagad: true,
+    card: true,
+  });
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -98,8 +111,12 @@ export function BackOfficeSettingsView({
 
     setBusyKey('global');
     try {
-      await repositories.settings.updatePlatformSettings(session, parsed.data);
-      setSettingsSavedMsg('Global tax and COD rules saved.');
+      await repositories.settings.updatePlatformSettings(session, {
+        ...parsed.data,
+        loginMethods,
+        paymentMethods,
+      } as typeof parsed.data);
+      setSettingsSavedMsg('Global tax, COD, login, and payment settings saved.');
       await onRefresh();
     } catch (err) {
       onError(handleApiError(err));

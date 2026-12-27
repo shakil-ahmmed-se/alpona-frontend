@@ -10,6 +10,7 @@ import {
   ClipboardList,
   CreditCard,
   LayoutDashboard,
+  Layers,
   MessageSquare,
   Package,
   ScrollText,
@@ -23,6 +24,7 @@ import { useI18n } from './i18n';
 import type { Permission } from '../features/auth-rbac/permissions';
 import { BackOfficeAuditView } from '../features/backoffice/BackOfficeAuditView';
 import { BackOfficeCatalogView } from '../features/backoffice/BackOfficeCatalogView';
+import { BackOfficeCmsView } from '../features/backoffice/BackOfficeCmsView';
 import { BackOfficeCustomersView } from '../features/backoffice/BackOfficeCustomersView';
 import { BackOfficeInventoryView } from '../features/backoffice/BackOfficeInventoryView';
 import { BackOfficeMarketingView } from '../features/backoffice/BackOfficeMarketingView';
@@ -65,6 +67,7 @@ type BackOfficeTab =
   | 'transfers'
   | 'customers'
   | 'marketing'
+  | 'cms'
   | 'messages'
   | 'reports'
   | 'payments'
@@ -142,6 +145,7 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
     { id: 'transfers', label: dict.backoffice.transfers, allowed: canTransfers, permission: 'inventory:transfer:request', icon: ArrowLeftRight },
     { id: 'customers', label: dict.backoffice.customers, allowed: canCustomers, permission: 'customer:read', icon: Users },
     { id: 'marketing', label: locale === 'bn' ? 'কুপন ও রিভিউ' : 'Coupons & Reviews', allowed: canCatalogManage || canSettings, permission: 'catalog:update', icon: Tag },
+    { id: 'cms', label: locale === 'bn' ? 'সিএমএস ও ব্যানার' : 'CMS & Banners', allowed: canCatalogManage, permission: 'catalog:update', icon: Layers },
     { id: 'messages', label: dict.backoffice.messages, allowed: canMessages, permission: 'contact:read', icon: MessageSquare },
     { id: 'reports', label: dict.backoffice.reports, allowed: canOutletReports || canGlobalReports, permission: 'report:view:outlet', icon: BarChart3 },
     { id: 'payments', label: 'Payments', allowed: canSettings, permission: 'settings:payments:manage', icon: CreditCard },
@@ -152,7 +156,7 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
   const navGroups: NavGroup[] = [
     { key: 'workspace', label: null, ids: ['overview'] },
     { key: 'sales', label: dict.backoffice.navGroups.sales, ids: ['orders', 'customers', 'messages'] },
-    { key: 'catalog', label: dict.backoffice.navGroups.catalog, ids: ['catalog', 'inventory', 'transfers'] },
+    { key: 'catalog', label: dict.backoffice.navGroups.catalog, ids: ['catalog', 'cms', 'inventory', 'transfers'] },
     { key: 'insights', label: dict.backoffice.navGroups.insights, ids: ['marketing', 'reports', 'payments'] },
     { key: 'admin', label: dict.backoffice.navGroups.admin, ids: ['audit', 'settings'] },
   ];
@@ -542,6 +546,10 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
 
             {tab === 'marketing' && (
               <BackOfficeMarketingView products={products} />
+            )}
+
+            {tab === 'cms' && (
+              <BackOfficeCmsView onError={(msg) => setErrorMsg(msg)} />
             )}
 
             {tab === 'messages' && (

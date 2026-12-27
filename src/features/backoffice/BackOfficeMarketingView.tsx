@@ -29,7 +29,11 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [reviews, setReviews] = useState<ProductReviewEntry[]>(() => loadAllUserReviews());
 
-  interface FlashSale { id: string; title: string; discountPercent: number; startsAt: string; endsAt: string; isActive: boolean; }
+  interface FlashSale { id: string; titleEn: string; titleBn: string; discountPercent: number; startsAt: string; endsAt: string; isActive: boolean; }
+  const API_BASE =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
+    'http://localhost:4000/api/v1';
   const [flashSales, setFlashSales] = useState<FlashSale[]>([]);
   const [fsTitle, setFsTitle] = useState('');
   const [fsDiscount, setFsDiscount] = useState('15');
@@ -72,7 +76,7 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
     if (!session) return;
     let cancelled = false;
     const token = mockDbStore.loadSession()?.token;
-    void fetch('/api/v1/flash-sales/admin', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+    void fetch(`${API_BASE}/flash-sales/admin`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
       .then((r) => r.json())
       .then((rows) => { if (!cancelled && Array.isArray(rows)) setFlashSales(rows); })
       .catch(() => {});
@@ -90,7 +94,7 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
     setFsBusy(true);
     try {
       const token = mockDbStore.loadSession()?.token;
-      const res = await fetch('/api/v1/flash-sales', {
+      const res = await fetch(`${API_BASE}/flash-sales`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({ title: fsTitle.trim(), discountPercent: discount, endsAt: `${fsEnds}T23:59:59.000Z` }),
@@ -112,7 +116,7 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
     setFsBusy(true);
     try {
       const token = mockDbStore.loadSession()?.token;
-      const res = await fetch(`/api/v1/flash-sales/${fs.id}`, {
+      const res = await fetch(`${API_BASE}/flash-sales/${fs.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({ isActive: !fs.isActive }),
@@ -132,13 +136,13 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
     setFsBusy(true);
     try {
       const token = mockDbStore.loadSession()?.token;
-      const res = await fetch(`/api/v1/flash-sales/${fs.id}`, {
+      const res = await fetch(`${API_BASE}/flash-sales/${fs.id}`, {
         method: 'DELETE',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       if (!res.ok) throw new Error(await res.text());
       setFlashSales((prev) => prev.filter((f) => f.id !== fs.id));
-      setSavedNotice(`Flash sale "${fs.title}" deleted.`);
+      setSavedNotice(`Flash sale "${locale === 'bn' ? fs.titleBn : fs.titleEn}" deleted.`);
     } catch (err) {
       setFsError(err instanceof Error ? err.message : 'Failed');
     } finally {
@@ -309,7 +313,7 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
             <tbody className="divide-y divide-stone-100">
               {flashSales.map((f) => (
                 <tr key={f.id}>
-                  <td className="py-2.5 px-3 font-semibold text-stone-900">{f.title}</td>
+                  <td className="py-2.5 px-3 font-semibold text-stone-900">{locale === 'bn' ? f.titleBn : f.titleEn}</td>
                   <td className="py-2.5 px-3 text-stone-700">{f.discountPercent}%</td>
                   <td className="py-2.5 px-3 text-stone-600">{new Date(f.endsAt).toLocaleDateString('en-GB')}</td>
                   <td className="py-2.5 px-3">
@@ -320,7 +324,7 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
                       <button type="button" disabled={fsBusy} onClick={() => void handleToggleFlashSale(f)} className="px-2.5 py-1 text-[11px] font-medium text-stone-700 bg-white border border-stone-300 hover:border-stone-400 disabled:opacity-50 rounded-md cursor-pointer">
                         {f.isActive ? 'Pause' : 'Activate'}
                       </button>
-                      <button type="button" disabled={fsBusy} onClick={() => void handleDeleteFlashSale(f)} aria-label={`Delete ${f.title}`} className="p-1 text-rose-700 bg-white border border-stone-300 hover:border-rose-300 disabled:opacity-50 rounded-md cursor-pointer">
+                      <button type="button" disabled={fsBusy}                       onClick={() => void handleDeleteFlashSale(f)} aria-label={`Delete ${locale === 'bn' ? f.titleBn : f.titleEn}`} className="p-1 text-rose-700 bg-white border border-stone-300 hover:border-rose-300 disabled:opacity-50 rounded-md cursor-pointer">
                         <Trash2 className="w-3 h-3" />
                       </button>
                     </div>

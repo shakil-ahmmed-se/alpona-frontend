@@ -112,6 +112,38 @@ export function CatalogView({
 
   const [quickViewSlug, setQuickViewSlug] = useState<string | null>(null);
   const [highlightTab, setHighlightTab] = useState<HighlightTab>('new');
+  const [cmsBanners, setCmsBanners] = useState<any[]>([]);
+  const [cmsCampaigns, setCmsCampaigns] = useState<any[]>([]);
+
+  useEffect(() => {
+    const apiBase =
+      (typeof import.meta !== 'undefined' &&
+        (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL) ||
+      '/api/v1';
+    let alive = true;
+    void Promise.all([
+      fetch(`${apiBase}/banners`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      fetch(`${apiBase}/campaigns/active`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      fetch(`${apiBase}/flash-sales/active`).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+    ]).then(([bannersData, campaignsData, flashSalesData]) => {
+      if (!alive) return;
+      if (Array.isArray(bannersData)) setCmsBanners(bannersData);
+      const mergedCampaigns = [
+        ...(Array.isArray(campaignsData) ? campaignsData : []),
+        ...(Array.isArray(flashSalesData)
+          ? flashSalesData.map((fs: any) => ({
+              id: fs.id,
+              name: locale === 'bn' ? fs.titleBn || fs.titleEn : fs.titleEn,
+              discount_value: fs.discountPercent,
+            }))
+          : []),
+      ];
+      setCmsCampaigns(mergedCampaigns);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // ---- Filter state --------------------------------------------------------
   const [topCategorySlug, setTopCategorySlug] = useState('all');
@@ -674,7 +706,11 @@ export function CatalogView({
     <div className="pb-16 sm:pb-20 lg:pb-24">
       {showHomeSections && (
         <>
-          <HeroCarousel onSelectCategory={handleHeroCategorySelect} onTrackOrder={onTrackOrder} />
+          <HeroCarousel
+            onSelectCategory={handleHeroCategorySelect}
+            onTrackOrder={onTrackOrder}
+            banners={cmsBanners}
+          />
           <ShopByCategory onSelectCategory={handleHeroCategorySelect} />
 
           {activeHighlightProducts.length > 0 && (

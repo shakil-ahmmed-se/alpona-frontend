@@ -126,13 +126,49 @@ interface HeroCarouselProps {
   onTrackOrder: () => void;
 }
 
-export function HeroCarousel({ onSelectCategory, onTrackOrder }: HeroCarouselProps) {
+export interface HeroBannerInput {
+  id: string;
+  title_en?: string;
+  title_bn?: string;
+  description_en?: string;
+  description_bn?: string;
+  desktop_image_url?: string;
+  cta_label_en?: string;
+  cta_label_bn?: string;
+  cta_url?: string;
+}
+
+export function HeroCarousel({
+  onSelectCategory,
+  onTrackOrder,
+  banners = [],
+}: HeroCarouselProps & { banners?: HeroBannerInput[] }) {
   const { locale, dict, formatCount } = useI18n();
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
 
-  const totalSlides = HERO_SLIDES.length;
-  const activeSlide = HERO_SLIDES[activeIndex];
+  const dynamicSlides: HeroSlide[] = banners
+    .filter((b) => Boolean(b.desktop_image_url))
+    .map((b) => ({
+      id: b.id,
+      categorySlug: 'all',
+      layout: 'full',
+      eyebrowEn: 'Alpona · Featured',
+      eyebrowBn: 'আলপনা · নির্বাচিত',
+      titleEn: b.title_en || 'Featured Collection',
+      titleBn: b.title_bn || b.title_en || 'নির্বাচিত কালেকশন',
+      bodyEn: b.description_en || 'Explore our latest curated arrivals.',
+      bodyBn: b.description_bn || b.description_en || 'আমাদের নতুন কালেকশন দেখুন।',
+      ctaEn: b.cta_label_en || 'Shop Now',
+      ctaBn: b.cta_label_bn || b.cta_label_en || 'এখনই কিনুন',
+      imageUrl: b.desktop_image_url!,
+      imagePosition: 'center center',
+      imageAlt: b.title_en || 'Featured banner',
+    }));
+
+  const slides = dynamicSlides.length > 0 ? dynamicSlides : HERO_SLIDES;
+  const totalSlides = slides.length;
+  const activeSlide = slides[activeIndex % totalSlides];
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -190,7 +226,7 @@ export function HeroCarousel({ onSelectCategory, onTrackOrder }: HeroCarouselPro
       className="relative min-w-0 overflow-hidden bg-stone-950 text-white"
     >
       {/* Background image per slide */}
-      {HERO_SLIDES.map((slide, idx) => {
+      {slides.map((slide, idx) => {
         const isActive = idx === activeIndex;
         const isRightLayout = slide.layout === 'right';
         const imageWrapperStyle: CSSProperties = isRightLayout
@@ -302,7 +338,7 @@ export function HeroCarousel({ onSelectCategory, onTrackOrder }: HeroCarouselPro
                 locale === 'bn' ? 'ব্যানার স্লাইড নির্বাচন করুন' : 'Choose hero slide'
               }
             >
-              {HERO_SLIDES.map((slide, idx) => {
+              {slides.map((slide, idx) => {
                 const isSelected = idx === activeIndex;
                 return (
                   <button

@@ -14,7 +14,8 @@ interface FlashSaleStripProps {
 
 interface FlashSale {
   id: string;
-  title: string;
+  titleEn: string;
+  titleBn: string;
   discountPercent: number;
   startsAt: string;
   endsAt: string;
@@ -37,7 +38,7 @@ const API_BASE =
   '/api/v1';
 
 export function FlashSaleStrip({ onShopOffers }: FlashSaleStripProps) {
-  const { dict, formatCount } = useI18n();
+  const { locale, dict, formatCount } = useI18n();
   const [sale, setSale] = useState<FlashSale | null>(null);
   const [loading, setLoading] = useState(true);
   const [endMs, setEndMs] = useState<number>(() => getNextMidnightEndMs());
@@ -78,7 +79,7 @@ export function FlashSaleStrip({ onShopOffers }: FlashSaleStripProps) {
   if (countdown.expired) return null;
   if (loading) return null;
 
-  const title = sale ? sale.title : dict.storefront.flashFallbackTitle;
+  const title = sale ? (locale === 'bn' ? sale.titleBn : sale.titleEn) : dict.storefront.flashFallbackTitle;
   const body = sale
     ? dict.storefront.flashExtraOff.replace('{percent}', formatCount(sale.discountPercent))
     : dict.storefront.flashFallbackBody;
@@ -114,6 +115,11 @@ export function FlashSaleStrip({ onShopOffers }: FlashSaleStripProps) {
             </span>
             <span className="text-ivory/70">{dict.storefront.flashLimited}</span>
           </p>
+          {title && (
+            <h2 className="font-display text-2xl sm:text-3xl font-medium tracking-tight text-ivory">
+              {title}
+            </h2>
+          )}
           <h2 className="font-display text-3xl font-medium leading-[1.08] tracking-tight text-ivory [text-wrap:balance] sm:text-4xl lg:text-[2.75rem]">
             {title}
           </h2>
