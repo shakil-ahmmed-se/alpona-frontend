@@ -19,24 +19,15 @@ import {
   isValidBdMobile,
   isValidOtpCode,
 } from './authHelpers';
+import { FacebookBrandIcon, GoogleBrandIcon } from './BrandIcons';
 import { CustomerAccountPanel } from './CustomerAccountPanel';
 
 type AuthMethodTab = 'otp' | 'email';
+type SocialProvider = 'google' | 'facebook';
 
 interface AuthViewProps {
   onSuccessNavigate: (target: 'shop' | 'backoffice') => void;
   onTrackOrder?: (orderNumber: string, phone: string) => void;
-}
-
-function GoogleGlyph() {
-  return (
-    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="#4285F4"
-        d="M21.35 11.1H12v3.2h5.35c-.25 1.4-1.65 4.1-5.35 4.1-3.2 0-5.8-2.65-5.8-5.9s2.6-5.9 5.8-5.9c1.85 0 3.05.8 3.75 1.45l2.55-2.45C16.7 4.05 14.55 3.1 12 3.1 7.05 3.1 3.1 7.1 3.1 12s3.95 8.9 8.9 8.9c5.15 0 8.55-3.6 8.55-8.7 0-.6-.05-1-.2-1.1Z"
-      />
-    </svg>
-  );
 }
 
 const BACKEND_DEMO_CREDENTIALS = [
@@ -47,12 +38,10 @@ const BACKEND_DEMO_CREDENTIALS = [
 ];
 
 export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
-  const { session, login, loginWithGoogleCode, logout } = useAuth();
+  const { session, login, loginWithGoogleCode, loginWithFacebookCode, logout } = useAuth();
   const { dict } = useI18n();
-  const credentials =
-    repositories.dataSource === 'api'
-      ? BACKEND_DEMO_CREDENTIALS
-      : mockDbStore.getDb().credentials;
+  const isApiMode = repositories.dataSource === 'api';
+  const credentials = isApiMode ? BACKEND_DEMO_CREDENTIALS : mockDbStore.getDb().credentials;
 
   const [tab, setTab] = useState<AuthMethodTab>('otp');
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
@@ -62,10 +51,13 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
   const [resendSeconds, setResendSeconds] = useState(0);
   const [otpMessage, setOtpMessage] = useState<string | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
-  const [googleNoticeOpen, setGoogleNoticeOpen] = useState(false);
-  const [googleError, setGoogleError] = useState<string | null>(null);
-  const [googleCompleting, setGoogleCompleting] = useState(false);
-  const googleHandledRef = useRef(false);
+  const [socialError, setSocialError] = useState<{
+    provider: SocialProvider;
+    message: string;
+  } | null>(null);
+  const [socialCompleting, setSocialCompleting] = useState<SocialProvider | null>(null);
+  const [socialNotice, setSocialNotice] = useState<SocialProvider | null>(null);
+  const oauthHandledRef = useRef(false);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -73,18 +65,27 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Completes the server-side Google OAuth redirect: the backend sends the
-  // browser back to /auth?google_code=<one-time code> (or google_error=<reason>).
+  // Completes the server-side OAuth redirect: the backend sends the browser
+  // back to /auth?google_code=<one-time code> (or google_error=<reason>) and
+  // /auth?facebook_code=<one-time code> (or facebook_error=<reason>).
   useEffect(() => {
-    if (googleHandledRef.current || typeof window === 'undefined') return;
+    if (oauthHandledRef.current || typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
-    const code = params.get('google_code');
-    const errorCode = params.get('google_error');
-    if (!code && !errorCode) return;
-    googleHandledRef.current = true;
+    const provider: SocialProvider | null =
+      params.has('google_code') || params.has('google_error')
+        ? 'google'
+        : params.has('facebook_code') || params.has('facebook_error')
+          ? 'facebook'
+          : null;
+    if (!provider) return;
+    oauthHandledRef.current = true;
 
+    const code = params.get(`${provider}_code`);
+    const errorCode = params.get(`${provider}_error`);
     params.delete('google_code');
     params.delete('google_error');
+    params.delete('facebook_code');
+    params.delete('facebook_error');
     const remaining = params.toString();
     window.history.replaceState(
       {},
@@ -92,36 +93,58 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
       `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`,
     );
 
-    if (errorCode) {
-      const message =
-        errorCode === 'access_denied'
-          ? dict.auth.googleCancelled
+    const authCopy = dict.auth;
+    const resolveErrorMessage = (): string => {
+      if (provider === 'google') {
+        return errorCode === 'access_denied'
+          ? authCopy.googleCancelled
           : errorCode === 'not_configured'
-            ? dict.auth.googleNotConfigured
+            ? authCopy.googleNotConfigured
             : errorCode === 'staff_not_allowed'
-              ? dict.auth.googleStaffNotAllowed
+              ? authCopy.googleStaffNotAllowed
               : errorCode === 'email_not_verified'
-                ? dict.auth.googleEmailNotVerified
-                : dict.auth.googleFailed;
-      setGoogleError(message);
-      setGoogleCompleting(false);
+                ? authCopy.googleEmailNotVerified
+                : authCopy.googleFailed;
+      }
+      return errorCode === 'access_denied'
+        ? authCopy.facebookCancelled
+        : errorCode === 'not_configured'
+          ? authCopy.facebookNotConfigured
+          : errorCode === 'staff_not_allowed'
+            ? authCopy.facebookStaffNotAllowed
+            : errorCode === 'email_unavailable'
+              ? authCopy.facebookEmailUnavailable
+              : errorCode === 'account_inactive'
+                ? authCopy.facebookAccountInactive
+                : authCopy.facebookFailed;
+    };
+
+    if (errorCode) {
+      setSocialError({ provider, message: resolveErrorMessage() });
+      setSocialCompleting(null);
       return;
     }
     if (!code) return;
 
-    setGoogleCompleting(true);
-    setGoogleError(null);
-    loginWithGoogleCode(code)
+    setSocialCompleting(provider);
+    setSocialError(null);
+    const exchange =
+      provider === 'google' ? loginWithGoogleCode(code) : loginWithFacebookCode(code);
+    exchange
       .then((next) => {
         onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
       })
       .catch(() => {
-        setGoogleError(dict.auth.googleFailed);
+        setSocialError({
+          provider,
+          message:
+            provider === 'google' ? authCopy.googleFailed : authCopy.facebookFailed,
+        });
       })
       .finally(() => {
-        setGoogleCompleting(false);
+        setSocialCompleting(null);
       });
-  }, [dict, loginWithGoogleCode, onSuccessNavigate]);
+  }, [dict, loginWithGoogleCode, loginWithFacebookCode, onSuccessNavigate]);
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -196,7 +219,11 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
 
     setSubmitting(true);
     try {
-      const next = await login(DEMO_CUSTOMER_EMAIL, 'password123');
+      // Preview-mode phone OTP signs into the seeded customer account: use the
+      // live API credentials when the backend is connected, otherwise the mock one.
+      const next = isApiMode
+        ? await login('rahim@example.com', 'Customer@1234')
+        : await login(DEMO_CUSTOMER_EMAIL, 'password123');
       onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
     } catch (err) {
       setOtpError(err instanceof Error ? err.message : dict.auth.invalidCredentials);
@@ -213,15 +240,18 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
     setResendSeconds(30);
   }
 
-  function handleGoogleClick() {
-    setGoogleError(null);
-    const url = repositories.auth.getGoogleLoginUrl();
+  function handleSocialClick(provider: SocialProvider) {
+    setSocialError(null);
+    const url =
+      provider === 'google'
+        ? repositories.auth.getGoogleLoginUrl()
+        : repositories.auth.getFacebookLoginUrl();
     if (!url) {
-      setGoogleNoticeOpen(true);
+      setSocialNotice(provider);
       return;
     }
-    setGoogleNoticeOpen(false);
-    setGoogleCompleting(true);
+    setSocialNotice(null);
+    setSocialCompleting(provider);
     window.location.assign(url);
   }
 
@@ -242,28 +272,30 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
   }
 
   const normalizedPhone = normalizeBdPhone(phoneInput);
+  const socialBusy = socialCompleting !== null;
 
   return (
-    <div className="max-w-5xl mx-auto space-y-8">
+    <div className="mx-auto max-w-5xl space-y-8">
       <div className="space-y-2">
-        <h1 className="text-2xl font-semibold text-stone-900">{dict.auth.title}</h1>
-        <p className="text-sm text-stone-600 max-w-2xl">{dict.auth.subtitle}</p>
+        <p className="storefront-eyebrow text-wine">Alpona Account</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-primary">{dict.auth.title}</h1>
+        <p className="max-w-2xl text-sm leading-relaxed text-secondary">{dict.auth.subtitle}</p>
       </div>
 
       {session && (
-        <div className="bg-white border border-stone-200 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-canvas p-6">
           <div className="space-y-1">
-            <p className="text-xs font-medium text-teal-700">{dict.auth.sessionActive}</p>
-            <p className="text-base font-semibold text-stone-900">
+            <p className="storefront-eyebrow text-wine">{dict.auth.sessionActive}</p>
+            <p className="text-base font-semibold text-primary">
               {session.user.name} · <span className="capitalize">{session.user.role}</span>
             </p>
-            <p className="text-xs text-stone-500">{session.user.email}</p>
+            <p className="text-xs text-secondary">{session.user.email}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => void logout()}
-              className="px-3.5 py-2 text-xs font-medium text-stone-700 bg-white border border-stone-300 hover:border-stone-400 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="btn btn-secondary whitespace-nowrap"
             >
               {dict.nav.signOut}
             </button>
@@ -275,9 +307,13 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
         <CustomerAccountPanel session={session} onTrackOrder={onTrackOrder} />
       )}
 
-      <div className="grid gap-8 lg:grid-cols-12 items-start">
-        <div className="lg:col-span-5 bg-white border border-stone-200 rounded-xl p-6 space-y-5">
-          <div role="tablist" aria-label={dict.auth.submit} className="grid grid-cols-2 gap-1.5 bg-stone-100 p-1 rounded-lg">
+      <div className="grid items-start gap-8 lg:grid-cols-12">
+        <div className="space-y-5 rounded-xl border border-line bg-canvas p-6 lg:col-span-5">
+          <div
+            role="tablist"
+            aria-label={dict.auth.submit}
+            className="grid grid-cols-2 gap-1 rounded-lg border border-line bg-surface p-1"
+          >
             <button
               type="button"
               role="tab"
@@ -286,13 +322,13 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                 setTab('otp');
                 setErrorMsg(null);
               }}
-              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
                 tab === 'otp'
-                  ? 'bg-white text-stone-900 shadow-xs'
-                  : 'text-stone-600 hover:text-stone-900'
+                  ? 'bg-canvas text-primary shadow-xs'
+                  : 'text-secondary hover:text-primary'
               }`}
             >
-              <Smartphone className="w-3.5 h-3.5" />
+              <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{dict.auth.tabPhoneOtp}</span>
             </button>
             <button
@@ -303,13 +339,13 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                 setTab('email');
                 setOtpError(null);
               }}
-              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
                 tab === 'email'
-                  ? 'bg-white text-stone-900 shadow-xs'
-                  : 'text-stone-600 hover:text-stone-900'
+                  ? 'bg-canvas text-primary shadow-xs'
+                  : 'text-secondary hover:text-primary'
               }`}
             >
-              <Mail className="w-3.5 h-3.5" />
+              <Mail className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{dict.auth.tabEmail}</span>
             </button>
           </div>
@@ -318,7 +354,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
             !otpSent ? (
               <form onSubmit={handleSendOtp} className="space-y-4">
                 <div>
-                  <label htmlFor="auth-phone" className="block text-xs font-medium text-stone-600 mb-1.5">
+                  <label htmlFor="auth-phone" className="field-label">
                     {dict.auth.phoneLabel}
                   </label>
                   <input
@@ -334,9 +370,9 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                     }}
                     onBlur={() => setPhoneInput((prev) => normalizeBdPhone(prev))}
                     placeholder={dict.auth.phonePlaceholder}
-                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700 font-mono"
+                    className="field-input font-mono"
                   />
-                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500">
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-secondary">
                     <span>{dict.checkout.phoneHint}</span>
                     <button
                       type="button"
@@ -344,7 +380,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                         setPhoneInput(DEMO_CUSTOMER_PHONE);
                         setOtpError(null);
                       }}
-                      className="text-teal-700 hover:text-teal-800 font-medium underline underline-offset-2 cursor-pointer"
+                      className="font-medium text-wine underline underline-offset-2 hover:text-wine-deep cursor-pointer"
                     >
                       {dict.auth.useSamplePhone}
                     </button>
@@ -352,22 +388,22 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                 </div>
 
                 {otpError && (
-                  <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3">
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-error-line bg-error-soft p-3 text-xs text-error"
+                  >
                     {otpError}
                   </p>
                 )}
 
-                <button
-                  type="submit"
-                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer"
-                >
+                <button type="submit" className="btn btn-primary w-full">
                   {dict.auth.sendOtp}
                 </button>
               </form>
             ) : (
               <form onSubmit={handleVerifyOtp} className="space-y-4">
-                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
-                  <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2 rounded-lg border border-warning-line bg-warning-soft p-3 text-xs text-warning">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <p>
                     {dict.auth.otpSentBanner
                       .replace('{code}', DEMO_OTP_CODE)
@@ -376,8 +412,8 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label htmlFor="auth-otp" className="block text-xs font-medium text-stone-600">
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <label htmlFor="auth-otp" className="field-label mb-0">
                       {dict.auth.otpLabel}
                     </label>
                     <button
@@ -388,7 +424,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                         setOtpError(null);
                         setOtpMessage(null);
                       }}
-                      className="text-[11px] font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
+                      className="text-[11px] font-medium text-wine underline underline-offset-2 hover:text-wine-deep cursor-pointer"
                     >
                       {dict.auth.changePhone}
                     </button>
@@ -406,18 +442,21 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                       if (otpError) setOtpError(null);
                     }}
                     placeholder={dict.auth.otpPlaceholder}
-                    className="w-full px-3 py-2.5 text-base tracking-[0.3em] text-center font-mono border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                    className="field-input text-center font-mono text-base tracking-[0.3em]"
                   />
                 </div>
 
                 {otpError && (
-                  <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3">
+                  <p
+                    role="alert"
+                    className="rounded-lg border border-error-line bg-error-soft p-3 text-xs text-error"
+                  >
                     {otpError}
                   </p>
                 )}
 
                 {otpMessage && (
-                  <div className="text-xs text-stone-700 bg-stone-50 border border-stone-200 rounded-lg p-3 space-y-2">
+                  <div className="space-y-2 rounded-lg border border-line bg-surface p-3 text-xs text-primary">
                     <p>{otpMessage}</p>
                     <button
                       type="button"
@@ -426,19 +465,15 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                         setOtpCode(DEMO_OTP_CODE);
                         setOtpMessage(null);
                       }}
-                      className="text-xs font-medium text-teal-700 hover:text-teal-800 underline underline-offset-2 cursor-pointer"
+                      className="font-medium text-wine underline underline-offset-2 hover:text-wine-deep cursor-pointer"
                     >
                       {dict.auth.useSamplePhone} ({DEMO_CUSTOMER_PHONE})
                     </button>
                   </div>
                 )}
 
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full px-4 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
-                >
-                  {submitting ? '...' : dict.auth.verifyOtp}
+                <button type="submit" disabled={submitting} className="btn btn-primary w-full">
+                  {submitting ? '…' : dict.auth.verifyOtp}
                 </button>
 
                 <div className="text-center">
@@ -446,7 +481,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                     type="button"
                     disabled={resendSeconds > 0}
                     onClick={handleResendOtp}
-                    className="text-xs font-medium text-stone-600 hover:text-teal-700 disabled:text-stone-400 cursor-pointer disabled:cursor-default"
+                    className="text-xs font-medium text-secondary underline-offset-2 hover:text-wine hover:underline disabled:cursor-default disabled:text-disabled cursor-pointer"
                   >
                     {resendSeconds > 0
                       ? dict.auth.resendIn.replace('{seconds}', String(resendSeconds))
@@ -456,10 +491,13 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
               </form>
             )
           ) : (
-            <form onSubmit={authMode === 'register' ? handleRegister : handleEmailSubmit} className="space-y-4">
+            <form
+              onSubmit={authMode === 'register' ? handleRegister : handleEmailSubmit}
+              className="space-y-4"
+            >
               {authMode === 'register' && (
                 <div>
-                  <label htmlFor="auth-name" className="block text-xs font-medium text-stone-600 mb-1.5">
+                  <label htmlFor="auth-name" className="field-label">
                     Name
                   </label>
                   <input
@@ -470,12 +508,12 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Your name"
-                    className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                    className="field-input"
                   />
                 </div>
               )}
               <div>
-                <label htmlFor="auth-email" className="block text-xs font-medium text-stone-600 mb-1.5">
+                <label htmlFor="auth-email" className="field-label">
                   {dict.auth.email}
                 </label>
                 <input
@@ -486,12 +524,12 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
-                  className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                  className="field-input"
                 />
               </div>
 
               <div>
-                <label htmlFor="auth-password" className="block text-xs font-medium text-stone-600 mb-1.5">
+                <label htmlFor="auth-password" className="field-label">
                   {dict.auth.password}
                 </label>
                 <input
@@ -502,12 +540,15 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full px-3 py-2 text-sm border border-stone-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700"
+                  className="field-input"
                 />
               </div>
 
               {errorMsg && (
-                <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3">
+                <p
+                  role="alert"
+                  className="rounded-lg border border-error-line bg-error-soft p-3 text-xs text-error"
+                >
                   {errorMsg}
                 </p>
               )}
@@ -518,69 +559,93 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                   setAuthMode(authMode === 'register' ? 'signin' : 'register');
                   setErrorMsg(null);
                 }}
-                className="w-full text-xs text-teal-700 hover:text-teal-800 font-medium underline underline-offset-2 cursor-pointer"
+                className="w-full text-xs font-medium text-wine underline underline-offset-2 hover:text-wine-deep cursor-pointer"
               >
-                {authMode === 'register' ? 'Already have an account? Sign in' : "Don't have an account? Create one"}
+                {authMode === 'register'
+                  ? 'Already have an account? Sign in'
+                  : "Don't have an account? Create one"}
               </button>
 
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full px-4 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
-              >
-                {submitting ? '...' : authMode === 'register' ? 'Create Account' : dict.auth.submit}
+              <button type="submit" disabled={submitting} className="btn btn-primary w-full">
+                {submitting
+                  ? '…'
+                  : authMode === 'register'
+                    ? 'Create Account'
+                    : dict.auth.submit}
               </button>
             </form>
           )}
 
-          <div className="pt-4 border-t border-stone-200 space-y-3">
+          <div className="space-y-3 border-t border-line pt-4">
+            <p className="text-center text-[11px] font-medium uppercase tracking-[0.14em] text-muted">
+              or continue with
+            </p>
             <button
               type="button"
-              disabled={googleCompleting}
-              onClick={handleGoogleClick}
-              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-medium text-stone-800 bg-white border border-stone-300 hover:bg-stone-50 disabled:opacity-60 disabled:cursor-default rounded-lg transition-colors cursor-pointer"
+              disabled={socialBusy}
+              onClick={() => handleSocialClick('google')}
+              className="btn btn-secondary w-full"
             >
-              <GoogleGlyph />
+              <GoogleBrandIcon className="h-4 w-4" />
               <span>
-                {googleCompleting ? dict.auth.googleCompleting : dict.auth.googleButton}
+                {socialCompleting === 'google'
+                  ? dict.auth.googleCompleting
+                  : dict.auth.googleButton}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={socialBusy}
+              onClick={() => handleSocialClick('facebook')}
+              className="btn btn-secondary w-full"
+            >
+              <FacebookBrandIcon className="h-4 w-4" />
+              <span>
+                {socialCompleting === 'facebook'
+                  ? dict.auth.facebookCompleting
+                  : dict.auth.facebookButton}
               </span>
             </button>
 
-            {googleError && (
+            {socialError && (
               <p
                 role="alert"
-                className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3"
+                className="rounded-lg border border-error-line bg-error-soft p-3 text-xs text-error"
               >
-                {googleError}
+                {socialError.message}
               </p>
             )}
 
-            {googleNoticeOpen && (
+            {socialNotice && (
               <div
                 role="status"
-                className="flex items-start gap-2 rounded-lg border border-stone-200 bg-stone-50 p-3 text-xs text-stone-700"
+                className="flex items-start gap-2 rounded-lg border border-line bg-surface p-3 text-xs text-secondary"
               >
-                <Info className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
-                <p>{dict.auth.googleNotice}</p>
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-wine" aria-hidden="true" />
+                <p>
+                  {socialNotice === 'google'
+                    ? dict.auth.googleNotice
+                    : dict.auth.facebookNotice}
+                </p>
               </div>
             )}
           </div>
         </div>
 
-        <div className="lg:col-span-7 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-          <div className="flex items-baseline justify-between gap-4">
-            <h2 className="text-base font-semibold text-stone-900">{dict.auth.demoAccounts}</h2>
+        <div className="space-y-4 rounded-xl border border-line bg-canvas p-6 lg:col-span-7">
+          <div className="flex items-baseline justify-between gap-4 border-b border-line pb-3">
+            <h2 className="text-base font-semibold text-primary">{dict.auth.demoAccounts}</h2>
           </div>
 
-          <div className="divide-y divide-stone-100">
+          <div className="divide-y divide-line">
             {credentials.map((cred) => (
               <div
                 key={cred.userId}
-                className="py-3 flex flex-wrap items-center justify-between gap-3"
+                className="flex flex-wrap items-center justify-between gap-3 py-3"
               >
                 <div className="space-y-0.5">
-                  <p className="text-sm font-medium text-stone-900">{cred.label}</p>
-                  <p className="text-xs text-stone-500">
+                  <p className="text-sm font-medium text-primary">{cred.label}</p>
+                  <p className="text-xs text-secondary">
                     <span className="font-mono">{cred.email}</span> · {cred.outletSummary}
                   </p>
                 </div>
@@ -588,7 +653,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                   type="button"
                   disabled={submitting}
                   onClick={() => void handleQuickSignIn(cred.email, cred.password)}
-                  className="px-3.5 py-1.5 text-xs font-medium text-teal-800 bg-stone-100 hover:bg-stone-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  className="btn btn-secondary btn-sm whitespace-nowrap"
                 >
                   {dict.auth.oneClickLogin} {cred.role}
                 </button>

@@ -265,6 +265,10 @@ export interface AuthRepository {
   getGoogleLoginUrl(): string | null;
   /** Exchanges the one-time code from the Google callback for a session. */
   loginWithGoogleCode(code: string): Promise<AuthContext>;
+  /** URL that begins the server-side Facebook OAuth flow, or null in mock mode. */
+  getFacebookLoginUrl(): string | null;
+  /** Exchanges the one-time code from the Facebook callback for a session. */
+  loginWithFacebookCode(code: string): Promise<AuthContext>;
   getSession(): Promise<AuthContext | null>;
   logout(): Promise<void>;
 }

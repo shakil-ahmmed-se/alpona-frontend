@@ -109,10 +109,10 @@ export function BackOfficeTransfersView({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-stone-900">
+          <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
             {dict.backoffice.transfersView.title}
           </h1>
-          <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+          <p className="mt-1 text-xs tabular-nums text-secondary">
             {formatCount(transfers.length)} inter-outlet transfer requests
           </p>
         </div>
@@ -126,7 +126,7 @@ export function BackOfficeTransfersView({
             setToOutletId(outlets[1]?.id ?? 'out-utr');
             setModalOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          className="btn btn-primary"
         >
           <Plus className="w-3.5 h-3.5" />
           {dict.backoffice.transfersView.requestBtn}
@@ -237,7 +237,7 @@ export function BackOfficeTransfersView({
                               onClick={() =>
                                 void handleTransition(trf.id, StockTransferStatus.Received)
                               }
-                              className="px-2.5 py-1 text-[11px] font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md cursor-pointer whitespace-nowrap"
+                              className="btn btn-primary btn-sm"
                             >
                               {dict.backoffice.transfersView.receiveBtn}
                             </button>
@@ -386,7 +386,7 @@ export function BackOfficeTransfersView({
                 <button
                   type="submit"
                   disabled={busyId === 'create'}
-                  className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="btn btn-primary"
                 >
                   {dict.backoffice.transfersView.submitTransfer}
                 </button>

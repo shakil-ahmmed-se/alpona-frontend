@@ -314,7 +314,7 @@ export function SocialPosOrderModal({
             <h2 id="social-pos-title" className="text-lg font-semibold text-stone-900">
               {dict.backoffice.posModal.title}
             </h2>
-            <p className="text-xs text-stone-500 mt-0.5">
+            <p className="mt-1 text-xs text-secondary">
               {dict.backoffice.posModal.subtitle}
             </p>
           </div>
@@ -723,7 +723,7 @@ export function SocialPosOrderModal({
             <button
               type="submit"
               disabled={submitting || lines.length === 0}
-              className="px-5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+              className="btn btn-primary"
             >
               {submitting ? 'Creating...' : dict.backoffice.posModal.submitOrder}
             </button>

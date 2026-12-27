@@ -271,10 +271,10 @@ export function BackOfficeOrdersView({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-stone-900">
+          <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
             {dict.backoffice.ordersView.title}
           </h1>
-          <p className="text-xs text-stone-500 mt-0.5">
+          <p className="mt-1 text-xs text-secondary">
             {formatCount(filtered.length)} orders in current filter
           </p>
         </div>
@@ -283,7 +283,7 @@ export function BackOfficeOrdersView({
           <button
             type="button"
             onClick={onOpenNewOrder}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            className="btn btn-primary"
           >
             <Plus className="w-3.5 h-3.5" />
             {dict.backoffice.newSocialPos}
@@ -358,7 +358,7 @@ export function BackOfficeOrdersView({
                 setStatusFilter('all');
                 setChannelFilter('all');
               }}
-              className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+              className="btn btn-primary"
             >
               {dict.actions.resetFilters}
             </button>
@@ -631,7 +631,7 @@ export function BackOfficeOrdersView({
                         type="button"
                         disabled={busyOrderId === selectedOrder.id}
                         onClick={() => void handleReconcileCod(selectedOrder)}
-                        className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer whitespace-nowrap"
+                        className="btn btn-primary btn-sm"
                       >
                         {dict.backoffice.ordersView.reconcileCod}
                       </button>
@@ -659,7 +659,7 @@ export function BackOfficeOrdersView({
                       type="button"
                       disabled={busyOrderId === selectedOrder.id}
                       onClick={() => void handleBookCourier(selectedOrder)}
-                      className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer whitespace-nowrap"
+                      className="btn btn-primary btn-sm"
                     >
                       {dict.backoffice.ordersView.bookCourier}
                     </button>

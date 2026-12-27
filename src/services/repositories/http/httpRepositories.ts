@@ -848,6 +848,23 @@ export class HttpAuthRepository implements AuthRepository {
     return auth;
   }
 
+  getFacebookLoginUrl(): string | null {
+    return `${API_BASE}/auth/facebook/start`;
+  }
+
+  async loginWithFacebookCode(code: string): Promise<AuthContext> {
+    const result = await requestJson<{ accessToken: string; user: any }>(
+      '/auth/facebook/exchange',
+      {
+        method: 'POST',
+        body: JSON.stringify({ code }),
+      },
+    );
+    const auth = buildAuthContext(result.accessToken, mapBackendUser(result.user));
+    mockDbStore.saveSession(auth);
+    return auth;
+  }
+
   async register(name: string, email: string, password: string, phone?: string): Promise<AuthContext> {
     const result = await requestJson<{ accessToken: string; user: unknown }>('/auth/register', {
       method: 'POST',

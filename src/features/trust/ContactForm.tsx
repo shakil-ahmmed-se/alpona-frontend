@@ -244,7 +244,7 @@ export function ContactForm({
         <h2 className="font-sans text-lg font-semibold tracking-tight text-primary">
           {t.messageFormHeading}
         </h2>
-        <p className="text-xs leading-relaxed text-muted">
+        <p className="text-xs leading-relaxed text-secondary">
           {t.messagePrivacyNote} · {t.messageReplyTime}
         </p>
       </div>
@@ -253,6 +253,7 @@ export function ContactForm({
         <div>
           <label htmlFor={`${ids}-name`} className="field-label">
             {t.messageName}
+            <span className="text-error" aria-hidden="true"> *</span>
           </label>
           <input
             {...fieldA11y('name')}
@@ -273,6 +274,7 @@ export function ContactForm({
         <div>
           <label htmlFor={`${ids}-email`} className="field-label">
             {t.messageEmail}
+            <span className="text-error" aria-hidden="true"> *</span>
           </label>
           <input
             {...fieldA11y('email')}
@@ -294,6 +296,7 @@ export function ContactForm({
         <div>
           <label htmlFor={`${ids}-phone`} className="field-label">
             {t.messagePhone}
+            <span className="text-error" aria-hidden="true"> *</span>
           </label>
           <input
             {...fieldA11y('phone')}
@@ -337,7 +340,7 @@ export function ContactForm({
             ))}
           </select>
           {outletsError && (
-            <p id={`${ids}-branch-hint`} className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+            <p id={`${ids}-branch-hint`} className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-secondary">
               <span>{t.messageBranchUnavailable}</span>
               <button
                 type="button"
@@ -355,8 +358,9 @@ export function ContactForm({
         <div className="flex items-baseline justify-between gap-3">
           <label htmlFor={`${ids}-subject`} className="field-label">
             {t.messageSubject}
+            <span className="text-error" aria-hidden="true"> *</span>
           </label>
-          <span className="mb-1.5 text-[11px] tabular-nums text-muted" aria-hidden="true">
+          <span className="mb-1.5 text-[11px] tabular-nums text-secondary" aria-hidden="true">
             {form.subject.length}/{LIMITS.subject}
           </span>
         </div>
@@ -380,8 +384,9 @@ export function ContactForm({
         <div className="flex items-baseline justify-between gap-3">
           <label htmlFor={`${ids}-message`} className="field-label">
             {t.messageBody}
+            <span className="text-error" aria-hidden="true"> *</span>
           </label>
-          <span className="mb-1.5 text-[11px] tabular-nums text-muted" aria-hidden="true">
+          <span className="mb-1.5 text-[11px] tabular-nums text-secondary" aria-hidden="true">
             {form.message.length}/{LIMITS.message}
           </span>
         </div>
@@ -411,8 +416,8 @@ export function ContactForm({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <p className="text-[11px] text-muted">
-          <span aria-hidden="true">*</span> {t.messageRequiredField}
+        <p className="text-[11px] text-secondary">
+          <span className="text-error" aria-hidden="true">*</span> {t.messageRequiredField}
         </p>
         <button type="submit" disabled={submitting} className="btn btn-primary min-w-36">
           {submitting ? (

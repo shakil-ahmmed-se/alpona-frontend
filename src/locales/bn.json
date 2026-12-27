@@ -412,7 +412,16 @@
     "googleCancelled": "Google সাইন-ইন বাতিল করা হয়েছে।",
     "googleNotConfigured": "সার্ভারে এখনো Google সাইন-ইন চালু করা হয়নি।",
     "googleStaffNotAllowed": "স্টাফ অ্যাকাউন্টে ইমেইল ও পাসওয়ার্ড দিয়ে সাইন ইন করতে হবে।",
-    "googleEmailNotVerified": "আপনার Google ইমেইল ঠিকানা যাচাইকৃত নয়।"
+    "googleEmailNotVerified": "আপনার Google ইমেইল ঠিকানা যাচাইকৃত নয়।",
+    "facebookButton": "Facebook দিয়ে চালিয়ে যান",
+    "facebookCompleting": "Facebook দিয়ে সাইন ইন করা হচ্ছে…",
+    "facebookFailed": "Facebook সাইন-ইন সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।",
+    "facebookCancelled": "Facebook সাইন-ইন বাতিল করা হয়েছে।",
+    "facebookNotConfigured": "সার্ভারে এখনো Facebook সাইন-ইন চালু করা হয়নি।",
+    "facebookStaffNotAllowed": "স্টাফ অ্যাকাউন্টে ইমেইল ও পাসওয়ার্ড দিয়ে সাইন ইন করতে হবে।",
+    "facebookEmailUnavailable": "Facebook এই অ্যাকাউন্টের ইমেইল ঠিকানা শেয়ার করেনি। ইমেইল অনুমতি দিন অথবা অন্য উপায়ে সাইন ইন করুন।",
+    "facebookAccountInactive": "এই অ্যাকাউন্টটি নিষ্ক্রিয়। সহায়তার জন্য সাপোর্টে যোগাযোগ করুন।",
+    "facebookNotice": "লাইভ ব্যাকএন্ডের সাথে যুক্ত থাকলে Facebook সাইন-ইন পাওয়া যাবে। এই প্রিভিউতে মোবাইল OTP বা ইমেইল সাইন-ইন ব্যবহার করুন।"
   },
   "trust": {
     "supportTitle": "সহায়তা ও নীতিমালা",

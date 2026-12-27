@@ -26,6 +26,7 @@ interface AuthContextValue {
   setActiveOutletId: (outletId: string) => void;
   login: (email: string, password: string) => Promise<AuthContext>;
   loginWithGoogleCode: (code: string) => Promise<AuthContext>;
+  loginWithFacebookCode: (code: string) => Promise<AuthContext>;
   logout: () => Promise<void>;
   simulateTokenExpiry: () => void;
   handleApiError: (err: unknown) => string;
@@ -75,6 +76,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return next;
   }, []);
 
+  const loginWithFacebookCode = useCallback(async (code: string) => {
+    const next = await repositories.auth.loginWithFacebookCode(code);
+    setSession(next);
+    setActiveOutletId(resolveInitialOutlet(next));
+    return next;
+  }, []);
+
   const logout = useCallback(async () => {
     await repositories.auth.logout();
     setSession(null);
@@ -112,6 +120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setActiveOutletId,
         login,
         loginWithGoogleCode,
+        loginWithFacebookCode,
         logout,
         simulateTokenExpiry,
         handleApiError,

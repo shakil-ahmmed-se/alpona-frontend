@@ -267,10 +267,10 @@ export function BackOfficeSettingsView({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-stone-900">
+        <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
           {dict.backoffice.settingsView.title}
         </h1>
-        <p className="text-xs text-stone-500 mt-0.5">
+        <p className="mt-1 text-xs text-secondary">
           All outlet, tax, delivery zone, and staff changes are recorded in the immutable audit log.
         </p>
       </div>
@@ -327,7 +327,7 @@ export function BackOfficeSettingsView({
               <button
                 type="submit"
                 disabled={busyKey === 'global'}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                className="btn btn-primary w-full"
               >
                 <Save className="w-3.5 h-3.5" />
                 {dict.backoffice.settingsView.saveSettings}
@@ -389,7 +389,7 @@ export function BackOfficeSettingsView({
                 setModalErr(null);
                 setOutletModalOpen(true);
               }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer whitespace-nowrap"
+              className="btn btn-primary btn-sm"
             >
               <Plus className="w-3.5 h-3.5" />
               {dict.backoffice.settingsView.addOutlet}
@@ -455,7 +455,7 @@ export function BackOfficeSettingsView({
                 setModalErr(null);
                 setStaffModalOpen(true);
               }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer whitespace-nowrap"
+              className="btn btn-primary btn-sm"
             >
               <Plus className="w-3.5 h-3.5" />
               {dict.backoffice.settingsView.addStaff}
@@ -556,7 +556,7 @@ export function BackOfficeSettingsView({
                 <h2 id="edit-staff-outlets-title" className="text-base font-semibold text-stone-900">
                   Assign Outlets
                 </h2>
-                <p className="text-xs text-stone-500 mt-0.5">{editingStaffOutlets.name}</p>
+                <p className="mt-1 text-xs text-secondary">{editingStaffOutlets.name}</p>
               </div>
               <button
                 type="button"
@@ -612,7 +612,7 @@ export function BackOfficeSettingsView({
                 <button
                   type="submit"
                   disabled={busyKey === editingStaffOutlets.id}
-                  className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="btn btn-primary"
                 >
                   Save Outlets
                 </button>
@@ -788,7 +788,7 @@ export function BackOfficeSettingsView({
                 <button
                   type="submit"
                   disabled={busyKey === 'new-outlet'}
-                  className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                  className="btn btn-primary"
                 >
                   {dict.backoffice.settingsView.addOutlet}
                 </button>
@@ -924,7 +924,7 @@ export function BackOfficeSettingsView({
                 <button
                   type="submit"
                   disabled={busyKey === 'new-staff'}
-                  className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                  className="btn btn-primary"
                 >
                   {dict.backoffice.settingsView.addStaff}
                 </button>

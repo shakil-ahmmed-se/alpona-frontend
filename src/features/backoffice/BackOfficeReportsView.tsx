@@ -97,10 +97,10 @@ export function BackOfficeReportsView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-stone-900">
+          <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
             {dict.backoffice.reportsView.title}
           </h1>
-          <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+          <p className="mt-1 text-xs tabular-nums text-secondary">
             {formatCount(report.totalOrders)} orders analyzed across {formatCount(rangeDays)} days
           </p>
         </div>
@@ -126,7 +126,7 @@ export function BackOfficeReportsView({
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer whitespace-nowrap"
+            className="btn btn-primary"
           >
             <Download className="w-3.5 h-3.5" />
             {dict.backoffice.reportsView.exportCsv}

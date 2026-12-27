@@ -15,6 +15,7 @@ import {
 import { UnauthorizedError, mockDbStore } from '../../mockDb';
 import {
   MockAuthRepository,
+  MockContactRepository,
   MockCustomerRepository,
   MockInventoryRepository,
   MockOrderRepository,
@@ -535,6 +536,135 @@ test('courier booking, COD reconciliation, role-capped refunds with restock, CRM
   assert.ok(logs.some((l) => l.action === 'order:refund'));
   assert.ok(logs.some((l) => l.action === 'settings:outlets:create'));
   assert.ok(logs.some((l) => l.action === 'settings:users:create'));
+});
+
+test('mock contact inbox validates, de-duplicates, and enforces branch-scoped management', async () => {
+  mockDbStore.setSkipLatency(true);
+  mockDbStore.reset();
+
+  const authRepo = new MockAuthRepository();
+  const contactRepo = new MockContactRepository();
+  const admin = await authRepo.login('admin@alpona.bd', 'password123');
+  const dhakaManager = await authRepo.login('manager.dhaka@alpona.bd', 'password123');
+  const ctgManager = await authRepo.login('manager.ctg@alpona.bd', 'password123');
+  const dhnSales = await authRepo.login('sales.dhn1@alpona.bd', 'password123');
+
+  await assert.rejects(
+    () =>
+      contactRepo.submit({
+        name: 'Bad Email',
+        email: 'not-an-email',
+        phone: '01712345678',
+        subject: 'Invalid email',
+        message: 'This submission should be rejected by validation.',
+      }),
+    /valid email/i,
+  );
+  await assert.rejects(
+    () =>
+      contactRepo.submit({
+        name: 'Wrong Branch',
+        email: 'wrong.branch@example.com',
+        phone: '01712345678',
+        subject: 'Invalid branch',
+        message: 'This submission references a branch that does not exist.',
+        branchId: 'out-missing',
+      }),
+    /branch/i,
+  );
+
+  const payload = {
+    name: 'Mock Contact Buyer',
+    email: 'mock.contact@example.com',
+    phone: '01712345678',
+    subject: 'Pickup question',
+    message: 'Can I collect my order from the Dhanmondi outlet tomorrow morning?',
+    branchId: 'out-dhn',
+  };
+  const created = await contactRepo.submit(payload);
+  assert.match(created.id, /^msg-/);
+  assert.equal(created.status, 'NEW');
+  assert.equal((created as unknown as Record<string, unknown>).adminNotes, undefined);
+  assert.equal((created as unknown as Record<string, unknown>).assignedTo, undefined);
+
+  await assert.rejects(() => contactRepo.submit(payload), /already submitted/i);
+
+  const adminList = await contactRepo.listAdmin(admin, { pageSize: 50 });
+  assert.equal(adminList.summary.total, 6);
+  assert.equal(adminList.items.filter((m) => m.status === 'NEW').length, 4);
+  assert.ok(adminList.items.some((m) => m.id === created.id && m.branchNameEn));
+  assert.ok(adminList.items.some((m) => m.branchId === null));
+
+  const adminUnassigned = await contactRepo.listAdmin(admin, { branchId: 'UNASSIGNED' });
+  assert.equal(adminUnassigned.total, 1);
+  assert.equal(adminUnassigned.items[0].branchId, null);
+
+  const adminSearch = await contactRepo.listAdmin(admin, { query: 'mock.contact@example.com' });
+  assert.equal(adminSearch.total, 1);
+  assert.equal(adminSearch.items[0].id, created.id);
+
+  // Managers only see messages in their own branches.
+  const dhakaList = await contactRepo.listAdmin(dhakaManager, { pageSize: 50 });
+  assert.equal(dhakaList.total, 4);
+  assert.ok(dhakaList.items.every((m) => m.branchId === 'out-dhn' || m.branchId === 'out-utr' || m.assignedTo === dhakaManager.user.id));
+  const ctgList = await contactRepo.listAdmin(ctgManager, { pageSize: 50 });
+  assert.equal(ctgList.total, 1);
+  assert.equal(ctgList.items[0].id, 'msg-004');
+
+  await assert.rejects(() => contactRepo.getById(dhakaManager, 'msg-004'), AuthorizationError);
+  await assert.rejects(() => contactRepo.getById(dhakaManager, 'msg-005'), AuthorizationError);
+  await assert.rejects(
+    () => contactRepo.listAdmin(dhakaManager, { branchId: 'out-ctg' }),
+    AuthorizationError,
+  );
+  await assert.rejects(
+    () => contactRepo.listAdmin(dhakaManager, { branchId: 'UNASSIGNED' }),
+    AuthorizationError,
+  );
+  await assert.rejects(
+    () => contactRepo.updateStatus(ctgManager, 'msg-001', 'CLOSED'),
+    AuthorizationError,
+  );
+  await assert.rejects(
+    () => contactRepo.updateStatus(dhnSales, 'msg-004', 'CLOSED'),
+    AuthorizationError,
+  );
+
+  // Sales can update status and notes within their branch, but cannot assign.
+  const updated = await contactRepo.updateStatus(dhnSales, created.id, 'IN_PROGRESS');
+  assert.equal(updated.status, 'IN_PROGRESS');
+  const noted = await contactRepo.updateNotes(dhnSales, created.id, '  Call customer before noon.  ');
+  assert.equal(noted.adminNotes, 'Call customer before noon.');
+  await assert.rejects(
+    () => contactRepo.assign(dhnSales, created.id, 'u-sales-1'),
+    AuthorizationError,
+  );
+
+  // Managers may assign inside their branch scope only, to staff with branch access.
+  const assigned = await contactRepo.assign(dhakaManager, created.id, 'u-sales-1');
+  assert.equal(assigned.assignedTo, 'u-sales-1');
+  assert.equal(assigned.assignedToName, 'Tariq Hasan');
+  await assert.rejects(
+    () => contactRepo.assign(dhakaManager, created.id, 'u-mgr-2'),
+    /branch|scope/i,
+  );
+  await assert.rejects(
+    () => contactRepo.assign(dhakaManager, 'msg-004', 'u-mgr-2'),
+    AuthorizationError,
+  );
+
+  // Admin routes an unassigned general message to a manager; only that manager can then open it.
+  const routed = await contactRepo.assign(admin, 'msg-005', 'u-mgr-2');
+  assert.equal(routed.assignedTo, 'u-mgr-2');
+  const ctgOpen = await contactRepo.getById(ctgManager, 'msg-005');
+  assert.equal(ctgOpen.id, 'msg-005');
+  await assert.rejects(() => contactRepo.getById(dhakaManager, 'msg-005'), AuthorizationError);
+
+  const adminAssignees = await contactRepo.listAssignees(admin);
+  assert.ok(adminAssignees.length >= 6);
+  const ctgAssignees = await contactRepo.listAssignees(ctgManager);
+  assert.ok(ctgAssignees.length > 0);
+  assert.ok(ctgAssignees.every((a) => a.outletIds.includes('out-ctg')));
 });
 
 

@@ -249,10 +249,10 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-stone-900">
+        <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
           {locale === 'bn' ? 'কুপন ও রিভিউ মডারেশন' : 'Coupons & Review Moderation'}
         </h1>
-        <p className="text-xs text-stone-500 mt-0.5">
+        <p className="mt-1 text-xs text-secondary">
           {locale === 'bn'
             ? 'ডিসকাউন্ট কুপন তৈরি/চালু-বন্ধ করুন এবং ক্রেতাদের রিভিউয়ে অফিসিয়াল উত্তর দিন।'
             : 'Manage promo codes active in the bag and moderate customer reviews with official store replies.'}
@@ -289,7 +289,7 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
             <input type="date" required value={fsEnds} onChange={(e) => setFsEnds(e.target.value)} className="w-full px-2 py-1.5 text-xs bg-white border border-stone-300 rounded-lg" />
           </div>
           <div className="sm:col-span-2 flex items-end">
-            <button type="submit" disabled={fsBusy} className="w-full inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer">
+            <button type="submit" disabled={fsBusy} className="btn btn-primary btn-sm w-full">
               <Plus className="w-3.5 h-3.5" /> Add
             </button>
           </div>
@@ -416,7 +416,7 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
             <button
               type="submit"
               disabled={couponBusy}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+              className="btn btn-primary btn-sm"
             >
               <Plus className="w-3.5 h-3.5" />
               Add
@@ -568,7 +568,7 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
                   <button
                     type="button"
                     onClick={() => handleSaveReply(rev.id)}
-                    className="px-3.5 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer whitespace-nowrap"
+                    className="btn btn-primary btn-sm"
                   >
                     Save Reply
                   </button>

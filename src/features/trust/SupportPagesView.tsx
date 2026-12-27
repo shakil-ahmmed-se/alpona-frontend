@@ -183,7 +183,7 @@ export function SupportPagesView({
                   <span>{SUPPORT_CHANNELS.email}</span>
                 </a>
 
-                <p className="flex items-center gap-2 px-1 text-xs text-muted">
+                <p className="flex items-center gap-2 px-1 text-xs text-secondary">
                   <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{locale === 'bn' ? SUPPORT_CHANNELS.hoursBn : SUPPORT_CHANNELS.hoursEn}</span>
                 </p>
@@ -216,7 +216,7 @@ export function SupportPagesView({
           <section className="space-y-4">
             <div className="flex items-baseline justify-between gap-4 border-b border-line pb-3">
               <h2 className="text-xl font-semibold text-primary">{dict.trust.outletsHeading}</h2>
-              <span className="text-xs tabular-nums text-muted">
+              <span className="text-xs tabular-nums text-secondary">
                 {outlets.length > 0 ? String(outlets.length).padStart(2, '0') : ''}
               </span>
             </div>
@@ -253,7 +253,7 @@ export function SupportPagesView({
                       <span>{outlet.address}</span>
                     </p>
                     <p className="flex items-center gap-2 text-xs text-secondary">
-                      <Clock className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+                      <Clock className="h-3.5 w-3.5 shrink-0 text-secondary" aria-hidden="true" />
                       <span>{outlet.hours}</span>
                     </p>
                     <a

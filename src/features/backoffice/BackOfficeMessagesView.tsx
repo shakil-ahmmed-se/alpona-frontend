@@ -369,14 +369,14 @@ export function BackOfficeMessagesView({ session, outlets }: BackOfficeMessagesV
 
       {/* Filters */}
       <section aria-label={t.filtersLabel} className="bo-card p-4 space-y-3">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
           <div className="sm:col-span-2">
             <label htmlFor="msg-search" className="field-label">
               {t.searchLabel}
             </label>
             <div className="relative">
               <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-secondary"
                 aria-hidden="true"
               />
               <input
@@ -494,7 +494,7 @@ export function BackOfficeMessagesView({ session, outlets }: BackOfficeMessagesV
 
         {hasActiveFilters && (
           <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
-            <span className="text-xs text-muted">
+            <span className="text-xs text-secondary">
               {t.showing
                 .replace('{from}', String(showingFrom))
                 .replace('{to}', String(showingTo))
@@ -579,7 +579,7 @@ export function BackOfficeMessagesView({ session, outlets }: BackOfficeMessagesV
                       <td className="min-w-[190px]">
                         <p className="font-medium text-primary">{message.name}</p>
                         <p className="mt-0.5 text-xs text-secondary">{message.email}</p>
-                        <p className="mt-0.5 font-mono text-[11px] text-muted">
+                        <p className="mt-0.5 font-mono text-[11px] text-secondary">
                           {message.phone || '—'}
                         </p>
                       </td>
@@ -587,7 +587,7 @@ export function BackOfficeMessagesView({ session, outlets }: BackOfficeMessagesV
                         <p className="truncate font-medium text-primary" title={message.subject}>
                           {message.subject}
                         </p>
-                        <p className="mt-0.5 truncate text-xs text-muted" title={message.message}>
+                        <p className="mt-0.5 truncate text-xs text-secondary" title={message.message}>
                           {message.message}
                         </p>
                       </td>
@@ -607,7 +607,7 @@ export function BackOfficeMessagesView({ session, outlets }: BackOfficeMessagesV
                       </td>
                       <td className="whitespace-nowrap text-xs text-secondary">
                         {message.assignedToName || (
-                          <span className="text-muted">{t.notAssigned}</span>
+                          <span className="text-secondary">{t.notAssigned}</span>
                         )}
                       </td>
                       <td className="whitespace-nowrap text-right">
@@ -636,7 +636,7 @@ export function BackOfficeMessagesView({ session, outlets }: BackOfficeMessagesV
                     <p className="mt-0.5 truncate text-xs text-secondary">
                       {message.name} · {message.email}
                     </p>
-                    <p className="mt-0.5 font-mono text-[11px] text-muted">
+                    <p className="mt-0.5 font-mono text-[11px] text-secondary">
                       {message.phone || '—'}
                     </p>
                   </div>
@@ -647,19 +647,19 @@ export function BackOfficeMessagesView({ session, outlets }: BackOfficeMessagesV
                 </div>
                 <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-t border-line pt-3 text-xs">
                   <div>
-                    <dt className="text-muted">{t.colBranch}</dt>
+                    <dt className="text-secondary">{t.colBranch}</dt>
                     <dd className="mt-0.5 text-secondary">
                       {branchLabel(message, locale, t)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted">{t.colSubmitted}</dt>
+                    <dt className="text-secondary">{t.colSubmitted}</dt>
                     <dd className="mt-0.5 tabular-nums text-secondary">
                       {formatDate(message.createdAt, locale)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted">{t.colAssigned}</dt>
+                    <dt className="text-secondary">{t.colAssigned}</dt>
                     <dd className="mt-0.5 text-secondary">
                       {message.assignedToName || t.notAssigned}
                     </dd>
@@ -680,7 +680,7 @@ export function BackOfficeMessagesView({ session, outlets }: BackOfficeMessagesV
 
           {/* Pagination */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs tabular-nums text-muted">
+            <p className="text-xs tabular-nums text-secondary">
               {t.showing
                 .replace('{from}', String(showingFrom))
                 .replace('{to}', String(showingTo))
@@ -865,7 +865,7 @@ function MessageDetail({
           {t.backToList}
         </button>
         {message && (
-          <span className="font-mono text-[11px] text-muted">{message.id}</span>
+          <span className="font-mono text-[11px] text-secondary">{message.id}</span>
         )}
       </div>
 
@@ -938,19 +938,19 @@ function MessageDetail({
                   <h2 className="font-sans text-sm font-semibold text-primary">
                     {t.customerInfo}
                   </h2>
-                  <span className="text-xs tabular-nums text-muted">
+                  <span className="text-xs tabular-nums text-secondary">
                     {t.submittedAt}: {formatDateTime(message.createdAt, locale)}
                   </span>
                 </header>
                 <dl className="grid gap-4 px-5 py-4 sm:grid-cols-2">
                   <div>
-                    <dt className="text-[11px] uppercase tracking-[0.08em] text-muted">
+                    <dt className="text-[11px] uppercase tracking-[0.08em] text-secondary">
                       {dict.trust.messageName}
                     </dt>
                     <dd className="mt-1 text-sm font-medium text-primary">{message.name}</dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] uppercase tracking-[0.08em] text-muted">
+                    <dt className="text-[11px] uppercase tracking-[0.08em] text-secondary">
                       {dict.trust.messageEmail}
                     </dt>
                     <dd className="mt-1">
@@ -964,7 +964,7 @@ function MessageDetail({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] uppercase tracking-[0.08em] text-muted">
+                    <dt className="text-[11px] uppercase tracking-[0.08em] text-secondary">
                       {dict.trust.messagePhone}
                     </dt>
                     <dd className="mt-1">
@@ -977,16 +977,16 @@ function MessageDetail({
                           {message.phone}
                         </a>
                       ) : (
-                        <span className="text-sm text-muted">—</span>
+                        <span className="text-sm text-secondary">—</span>
                       )}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[11px] uppercase tracking-[0.08em] text-muted">
+                    <dt className="text-[11px] uppercase tracking-[0.08em] text-secondary">
                       {t.branch}
                     </dt>
                     <dd className="mt-1 flex items-start gap-1.5 text-sm text-primary">
-                      <Building2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+                      <Building2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-secondary" aria-hidden="true" />
                       <span>{branchLabel(message, locale, t)}</span>
                     </dd>
                   </div>
@@ -1008,7 +1008,7 @@ function MessageDetail({
                     {message.message}
                   </p>
                 </div>
-                <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface px-5 py-2.5 text-[11px] tabular-nums text-muted">
+                <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface px-5 py-2.5 text-[11px] tabular-nums text-secondary">
                   <span>
                     {t.submittedAt}: {formatDateTime(message.createdAt, locale)}
                   </span>
@@ -1054,7 +1054,7 @@ function MessageDetail({
                     {saving === 'status' ? t.statusSaving : t.updateStatus}
                   </button>
                 ) : (
-                  <p className="text-[11px] text-muted">{t.unauthorizedBody}</p>
+                  <p className="text-[11px] text-secondary">{t.unauthorizedBody}</p>
                 )}
               </section>
 
@@ -1102,7 +1102,7 @@ function MessageDetail({
                 ) : (
                   <p className="text-sm text-primary">
                     {message.assignedToName || (
-                      <span className="text-muted">{t.notAssigned}</span>
+                      <span className="text-secondary">{t.notAssigned}</span>
                     )}
                   </p>
                 )}
@@ -1111,7 +1111,7 @@ function MessageDetail({
               <section className="bo-card p-5 space-y-3">
                 <div className="space-y-1">
                   <h2 className="font-sans text-sm font-semibold text-primary">{t.notesLabel}</h2>
-                  <p className="text-[11px] leading-relaxed text-muted">{t.notesHint}</p>
+                  <p className="text-[11px] leading-relaxed text-secondary">{t.notesHint}</p>
                 </div>
                 <label htmlFor="detail-notes" className="sr-only">
                   {t.notesLabel}

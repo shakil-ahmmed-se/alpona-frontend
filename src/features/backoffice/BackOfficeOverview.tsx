@@ -75,12 +75,12 @@ export function BackOfficeOverview({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-stone-900">
+          <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
             {dict.backoffice.overview}
           </h1>
-          <p className="text-xs text-stone-500 mt-0.5 capitalize">
+          <p className="mt-1 text-xs capitalize text-secondary">
             {session.user.role} ·{' '}
             {session.user.outletIds.map((id) => outletNameById.get(id) ?? id).join(' / ')}
           </p>
@@ -91,67 +91,67 @@ export function BackOfficeOverview({
             <button
               type="button"
               onClick={onOpenNewOrder}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="btn btn-primary btn-sm"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               {dict.backoffice.newSocialPos}
             </button>
           )}
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 tabular-nums">
-        <div className="bg-white border border-stone-200 rounded-xl p-5 space-y-1">
-          <p className="text-xs text-stone-500">
+      <div className="grid gap-4 tabular-nums sm:grid-cols-2 lg:grid-cols-4">
+        <div className="bo-card space-y-1 p-5">
+          <p className="text-xs text-secondary">
             {isSales ? dict.backoffice.kpis.ownOrders : dict.backoffice.kpis.scopedOrders}
           </p>
-          <p className="text-2xl font-semibold text-stone-900">
+          <p className="font-sans text-2xl font-semibold text-primary">
             {loading ? '—' : formatCount(isSales ? metrics.ownOrderCount : metrics.scopedOrderCount)}
           </p>
           {isSales && (
-            <p className="text-[11px] text-stone-500">
+            <p className="text-[11px] text-secondary">
               {dict.backoffice.kpis.scopedOrders}: {formatCount(metrics.scopedOrderCount)}
             </p>
           )}
         </div>
 
-        <div className="bg-white border border-stone-200 rounded-xl p-5 space-y-1">
-          <p className="text-xs text-stone-500">
+        <div className="bo-card space-y-1 p-5">
+          <p className="text-xs text-secondary">
             {isSales ? dict.backoffice.kpis.ownRevenue : dict.backoffice.kpis.paidRevenue}
           </p>
-          <p className="text-2xl font-semibold text-teal-700">
+          <p className="font-sans text-2xl font-semibold text-wine">
             {loading ? '—' : formatPrice(isSales ? metrics.ownRevenuePoisha : metrics.paidRevenuePoisha)}
           </p>
-          <p className="text-[11px] text-stone-500">
+          <p className="text-[11px] text-secondary">
             {dict.backoffice.kpis.codReceivable}: {formatPrice(metrics.codPendingPoisha)}
           </p>
         </div>
 
-        <div className="bg-white border border-stone-200 rounded-xl p-5 space-y-1">
-          <p className="text-xs text-stone-500">{dict.backoffice.kpis.pendingFulfillment}</p>
-          <p className="text-2xl font-semibold text-stone-900">
+        <div className="bo-card space-y-1 p-5">
+          <p className="text-xs text-secondary">{dict.backoffice.kpis.pendingFulfillment}</p>
+          <p className="font-sans text-2xl font-semibold text-primary">
             {loading ? '—' : formatCount(metrics.pendingFulfillmentCount)}
           </p>
           <button
             type="button"
             onClick={() => onOpenTab('orders')}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:text-teal-800 cursor-pointer pt-0.5"
+            className="inline-flex cursor-pointer items-center gap-1 pt-0.5 text-[11px] font-medium text-wine hover:text-wine-deep"
           >
             {dict.backoffice.orders}
-            <ArrowRight className="w-3 h-3" />
+            <ArrowRight className="h-3 w-3" aria-hidden="true" />
           </button>
         </div>
 
-        <div className="bg-white border border-stone-200 rounded-xl p-5 space-y-1">
-          <p className="text-xs text-stone-500">{dict.backoffice.kpis.lowStock}</p>
-          <p className="text-2xl font-semibold text-amber-700">
+        <div className="bo-card space-y-1 p-5">
+          <p className="text-xs text-secondary">{dict.backoffice.kpis.lowStock}</p>
+          <p className="font-sans text-2xl font-semibold text-warning">
             {loading ? '—' : formatCount(metrics.lowStockCount)}
           </p>
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-stone-500 pt-0.5">
+          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-secondary">
             <button
               type="button"
               onClick={() => onOpenTab('inventory')}
-              className="font-medium text-teal-700 hover:text-teal-800 cursor-pointer whitespace-nowrap"
+              className="cursor-pointer whitespace-nowrap font-medium text-wine hover:text-wine-deep"
             >
               {dict.backoffice.inventory}
             </button>
@@ -161,7 +161,7 @@ export function BackOfficeOverview({
                 <button
                   type="button"
                   onClick={() => onOpenTab('transfers')}
-                  className="font-medium text-stone-600 hover:text-stone-900 cursor-pointer whitespace-nowrap"
+                  className="cursor-pointer whitespace-nowrap font-medium text-secondary hover:text-primary"
                 >
                   {formatCount(metrics.pendingTransferCount)} {dict.backoffice.transfers}
                 </button>
@@ -172,13 +172,13 @@ export function BackOfficeOverview({
       </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
-        <section className="lg:col-span-7 min-w-0 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
+        <section className="bo-card min-w-0 space-y-4 p-6 lg:col-span-7">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-sm font-semibold text-stone-900">
+            <h2 className="font-sans text-sm font-semibold text-primary">
               {dict.backoffice.charts.revenueTrend}
             </h2>
             {hoveredBucket && (
-              <span className="text-xs font-mono text-stone-600 tabular-nums">
+              <span className="font-mono text-xs tabular-nums text-secondary">
                 {hoveredBucket.dateKey} · {formatPrice(hoveredBucket.revenuePoisha)} (
                 {formatCount(hoveredBucket.orderCount)})
               </span>
@@ -187,7 +187,7 @@ export function BackOfficeOverview({
 
           <div className="overflow-x-auto">
             <div
-              className="min-w-[440px] h-44 flex items-end gap-1.5 pt-4 border-b border-stone-200 pb-2"
+              className="flex h-44 min-w-[440px] items-end gap-1.5 border-b border-line pb-2 pt-4"
               role="img"
               aria-label={dict.backoffice.charts.revenueTrend}
             >
@@ -205,19 +205,19 @@ export function BackOfficeOverview({
                     onFocus={() => setHoveredDayKey(bucket.dateKey)}
                     onClick={() => setHoveredDayKey(bucket.dateKey)}
                     aria-label={`${bucket.dateKey}: ${formatPrice(bucket.revenuePoisha)}`}
-                    className="flex-1 h-full flex flex-col justify-end items-center gap-1.5 group cursor-pointer focus:outline-none"
+                    className="group flex h-full flex-1 cursor-pointer flex-col items-center justify-end gap-1.5 focus:outline-none"
                   >
                     <div
-                      className={`w-full rounded-t transition-colors ${
+                      className={`w-full rounded-t-sm transition-colors ${
                         bucket.revenuePoisha === 0
-                          ? 'bg-stone-200'
+                          ? 'bg-surface-strong'
                           : isSelected
-                            ? 'bg-teal-700'
-                            : 'bg-teal-600/80 group-hover:bg-teal-700'
+                            ? 'bg-wine'
+                            : 'bg-wine/70 group-hover:bg-wine'
                       }`}
                       style={{ height: `${heightPct}%` }}
                     />
-                    <span className="text-[10px] font-mono text-stone-500 whitespace-nowrap">
+                    <span className="whitespace-nowrap font-mono text-[10px] text-secondary">
                       {bucket.label}
                     </span>
                   </button>
@@ -227,24 +227,24 @@ export function BackOfficeOverview({
           </div>
         </section>
 
-        <section className="lg:col-span-5 min-w-0 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-stone-900">
+        <section className="bo-card min-w-0 space-y-4 p-6 lg:col-span-5">
+          <h2 className="font-sans text-sm font-semibold text-primary">
             {dict.backoffice.charts.channelMix}
           </h2>
           <div className="space-y-3 tabular-nums">
             {metrics.channelMix.map((row) => (
               <div key={row.channel} className="space-y-1">
-                <div className="flex items-center justify-between text-xs gap-2">
-                  <span className="font-medium text-stone-800 whitespace-nowrap">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="whitespace-nowrap font-medium text-primary">
                     {CHANNEL_LABELS[row.channel]}
                   </span>
-                  <span className="text-stone-600 whitespace-nowrap">
+                  <span className="whitespace-nowrap text-secondary">
                     {formatCount(row.orderCount)} · {formatPrice(row.revenuePoisha)} ({row.sharePercent}%)
                   </span>
                 </div>
-                <div className="h-2 bg-stone-100 rounded-full overflow-hidden">
+                <div className="h-2 overflow-hidden rounded-full bg-surface-strong">
                   <div
-                    className="h-full bg-teal-700 rounded-full transition-all"
+                    className="h-full rounded-full bg-wine transition-all"
                     style={{ width: `${Math.max(row.orderCount > 0 ? 4 : 0, row.sharePercent)}%` }}
                   />
                 </div>
@@ -255,32 +255,32 @@ export function BackOfficeOverview({
       </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
-        <section className="lg:col-span-5 min-w-0 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-stone-900">
+        <section className="bo-card min-w-0 space-y-4 p-6 lg:col-span-5">
+          <h2 className="font-sans text-sm font-semibold text-primary">
             {dict.backoffice.charts.topProducts}
           </h2>
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs tabular-nums">
+            <table className="bo-table tabular-nums">
               <thead>
-                <tr className="border-b border-stone-200 text-stone-500">
-                  <th className="py-2 pr-3 font-medium">Style / SKU</th>
-                  <th className="py-2 pr-3 text-right font-medium">Sold</th>
-                  <th className="py-2 text-right font-medium">Sales</th>
+                <tr>
+                  <th scope="col">Style / SKU</th>
+                  <th scope="col" className="text-right">Sold</th>
+                  <th scope="col" className="text-right">Sales</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-stone-100">
+              <tbody>
                 {metrics.topProducts.map((prod) => (
                   <tr key={prod.sku}>
-                    <td className="py-2.5 pr-3">
-                      <p className="font-medium text-stone-900 truncate max-w-[190px]">
+                    <td className="pr-3">
+                      <p className="max-w-[190px] truncate font-medium text-primary">
                         {prod.productName}
                       </p>
-                      <p className="font-mono text-[11px] text-stone-500">{prod.sku}</p>
+                      <p className="font-mono text-[11px] text-secondary">{prod.sku}</p>
                     </td>
-                    <td className="py-2.5 pr-3 text-right text-stone-700">
+                    <td className="whitespace-nowrap pr-3 text-right text-secondary">
                       {formatCount(prod.unitsSold)} {dict.backoffice.charts.units}
                     </td>
-                    <td className="py-2.5 text-right font-medium text-stone-900">
+                    <td className="whitespace-nowrap text-right font-medium text-primary">
                       {formatPrice(prod.revenuePoisha)}
                     </td>
                   </tr>
@@ -290,42 +290,42 @@ export function BackOfficeOverview({
           </div>
         </section>
 
-        <section className="lg:col-span-7 min-w-0 bg-white border border-stone-200 rounded-xl p-6 space-y-4">
+        <section className="bo-card min-w-0 space-y-4 p-6 lg:col-span-7">
           <div className="flex items-baseline justify-between gap-4">
-            <h2 className="text-sm font-semibold text-stone-900">
+            <h2 className="font-sans text-sm font-semibold text-primary">
               {dict.backoffice.orders}
             </h2>
             <button
               type="button"
               onClick={() => onOpenTab('orders')}
-              className="text-xs font-medium text-teal-700 hover:text-teal-800 cursor-pointer"
+              className="cursor-pointer text-xs font-medium text-wine hover:text-wine-deep"
             >
               {dict.backoffice.ordersView.title} →
             </button>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs tabular-nums">
+            <table className="bo-table tabular-nums">
               <thead>
-                <tr className="border-b border-stone-200 text-stone-500">
-                  <th className="py-2 pr-3 font-medium">Order</th>
-                  <th className="py-2 pr-3 font-medium">Channel</th>
-                  <th className="py-2 pr-3 font-medium">Status</th>
-                  <th className="py-2 text-right font-medium">Total</th>
+                <tr>
+                  <th scope="col">Order</th>
+                  <th scope="col">Channel</th>
+                  <th scope="col">Status</th>
+                  <th scope="col" className="text-right">Total</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-stone-100">
+              <tbody>
                 {orders.slice(0, 6).map((order) => (
                   <tr key={order.id}>
-                    <td className="py-2.5 pr-3 font-mono text-stone-900">
+                    <td className="whitespace-nowrap pr-3 font-mono text-primary">
                       {order.orderNumber}
                     </td>
-                    <td className="py-2.5 pr-3 capitalize text-stone-700">
+                    <td className="whitespace-nowrap pr-3 capitalize text-secondary">
                       {order.channel} · {outletNameById.get(order.outletId) ?? order.outletId}
                     </td>
-                    <td className="py-2.5 pr-3 capitalize text-stone-700">
+                    <td className="whitespace-nowrap pr-3 capitalize text-secondary">
                       {order.fulfillmentStatus} · {order.paymentStatus}
                     </td>
-                    <td className="py-2.5 text-right font-medium text-stone-900">
+                    <td className="whitespace-nowrap text-right font-medium text-primary">
                       {formatPrice(order.grandTotalPoisha)}
                     </td>
                   </tr>

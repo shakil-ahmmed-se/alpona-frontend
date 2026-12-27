@@ -137,10 +137,10 @@ export function BackOfficeInventoryView({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-stone-900">
+          <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
             {dict.backoffice.inventoryView.title}
           </h1>
-          <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+          <p className="mt-1 text-xs tabular-nums text-secondary">
             {formatCount(inventory.length)} variant rows · {formatCount(movements.length)} ledger entries
           </p>
         </div>
@@ -446,7 +446,7 @@ export function BackOfficeInventoryView({
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="btn btn-primary"
                 >
                   {dict.backoffice.inventoryView.saveAdjustment}
                 </button>

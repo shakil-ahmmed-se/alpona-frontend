@@ -192,6 +192,14 @@ export class MockAuthRepository implements AuthRepository {
     throw new Error('auth.googleUnavailable');
   }
 
+  getFacebookLoginUrl(): string | null {
+    return null;
+  }
+
+  async loginWithFacebookCode(_code: string): Promise<AuthContext> {
+    throw new Error('auth.facebookUnavailable');
+  }
+
   async getSession(): Promise<AuthContext | null> {
     const session = this.currentSession ?? mockDbStore.loadSession();
     if (!session) return null;

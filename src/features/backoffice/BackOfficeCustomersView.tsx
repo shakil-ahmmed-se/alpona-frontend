@@ -122,10 +122,10 @@ export function BackOfficeCustomersView({
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-xl font-semibold text-stone-900">
+        <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
           {dict.backoffice.customersView.title}
         </h1>
-        <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+        <p className="mt-1 text-xs tabular-nums text-secondary">
           {formatCount(customers.length)} profiles ·{' '}
           {formatCount(customers.filter((c) => c.codFailedCount >= 2).length)} COD watch ·{' '}
           {formatCount(customers.filter((c) => c.isBlocked).length)} blocked
@@ -259,7 +259,7 @@ export function BackOfficeCustomersView({
                 <h2 id="crm-drawer-title" className="text-base font-semibold text-stone-900">
                   {selected.name}
                 </h2>
-                <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+                <p className="mt-1 text-xs tabular-nums text-secondary">
                   LTV {formatPrice(selected.lifetimeValuePoisha)} · COD Fails{' '}
                   {formatCount(selected.codFailedCount)}
                 </p>
@@ -314,7 +314,7 @@ export function BackOfficeCustomersView({
                   <button
                     type="submit"
                     disabled={busyId === selected.id}
-                    className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                    className="btn btn-primary"
                   >
                     {dict.backoffice.customersView.saveNotes}
                   </button>

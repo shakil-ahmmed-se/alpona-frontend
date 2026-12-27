@@ -302,10 +302,10 @@ export function BackOfficeCatalogView({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-stone-900">
+          <h1 className="font-sans text-2xl font-semibold tracking-tight text-primary">
             {dict.backoffice.catalogView.title}
           </h1>
-          <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
+          <p className="mt-1 text-xs tabular-nums text-secondary">
             {formatCount(products.length)} styles · {formatCount(variants.length)} SKU variants
           </p>
         </div>
@@ -317,7 +317,7 @@ export function BackOfficeCatalogView({
               setFormErr(null);
               setCreateOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer whitespace-nowrap"
+            className="btn btn-primary"
           >
             <Plus className="w-3.5 h-3.5" />
             {dict.backoffice.catalogView.addProduct}
@@ -609,7 +609,7 @@ export function BackOfficeCatalogView({
                 <button
                   type="submit"
                   disabled={busyId === editingProduct.id}
-                  className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="btn btn-primary"
                 >
                   {dict.backoffice.catalogView.saveProduct}
                 </button>
@@ -839,7 +839,7 @@ export function BackOfficeCatalogView({
                 <button
                   type="submit"
                   disabled={busyId === 'creating'}
-                  className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  className="btn btn-primary"
                 >
                   {dict.backoffice.catalogView.createProduct}
                 </button>
@@ -917,7 +917,7 @@ export function BackOfficeCatalogView({
               <button
                 type="button"
                 onClick={() => void handleCopyText(activeQuotePayload.message, 'msg')}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
+                className="btn btn-primary"
               >
                 {copiedQuote === 'msg' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedQuote === 'msg' ? 'Quote Copied' : 'Copy WhatsApp Quote'}

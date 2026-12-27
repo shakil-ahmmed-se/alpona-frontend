@@ -9,13 +9,13 @@ import {
   BarChart3,
   ClipboardList,
   LayoutDashboard,
+  MessageSquare,
   Package,
   ScrollText,
   Settings,
   ShoppingBag,
   Tag,
   Users,
-  MessageSquare,
 } from 'lucide-react';
 import { useAuth, useCan } from './authContext';
 import { useI18n } from './i18n';
@@ -72,6 +72,20 @@ interface BackOfficeShellProps {
   onNavigateAuth: () => void;
 }
 
+interface NavItem {
+  id: BackOfficeTab;
+  label: string;
+  allowed: boolean;
+  permission: Permission;
+  icon: typeof LayoutDashboard;
+}
+
+interface NavGroup {
+  key: 'workspace' | 'sales' | 'catalog' | 'insights' | 'admin';
+  label: string | null;
+  ids: BackOfficeTab[];
+}
+
 export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
   const { session, activeOutletId, setActiveOutletId, handleApiError } = useAuth();
   const { locale, dict } = useI18n();
@@ -110,19 +124,14 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
   const canInventory = useCan('inventory:read:outlet');
   const canTransfers = useCan('inventory:transfer:request');
   const canCustomers = useCan('customer:read');
+  const canMessages = useCan('contact:read');
   const canOutletReports = useCan('report:view:outlet');
   const canGlobalReports = useCan('report:view:global');
   const canAudit = useCan('audit:read');
   const canSettings = useCan('settings:payments:manage');
   const canUsersManage = useCan('settings:users:manage');
 
-  const navItems: Array<{
-    id: BackOfficeTab;
-    label: string;
-    allowed: boolean;
-    permission: Permission;
-    icon: typeof LayoutDashboard;
-  }> = [
+  const navItems: NavItem[] = [
     { id: 'overview', label: dict.backoffice.overview, allowed: true, permission: 'report:view:sales_own', icon: LayoutDashboard },
     { id: 'orders', label: dict.backoffice.orders, allowed: canOrders, permission: 'order:read:outlet', icon: ClipboardList },
     { id: 'catalog', label: dict.backoffice.catalog, allowed: canCatalogManage, permission: 'catalog:update', icon: ShoppingBag },
@@ -130,10 +139,18 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
     { id: 'transfers', label: dict.backoffice.transfers, allowed: canTransfers, permission: 'inventory:transfer:request', icon: ArrowLeftRight },
     { id: 'customers', label: dict.backoffice.customers, allowed: canCustomers, permission: 'customer:read', icon: Users },
     { id: 'marketing', label: locale === 'bn' ? 'কুপন ও রিভিউ' : 'Coupons & Reviews', allowed: canCatalogManage || canSettings, permission: 'catalog:update', icon: Tag },
-    { id: 'messages', label: locale === 'bn' ? 'বার্তা' : 'Messages', allowed: true, permission: 'contact:read', icon: MessageSquare },
+    { id: 'messages', label: dict.backoffice.messages, allowed: canMessages, permission: 'contact:read', icon: MessageSquare },
     { id: 'reports', label: dict.backoffice.reports, allowed: canOutletReports || canGlobalReports, permission: 'report:view:outlet', icon: BarChart3 },
     { id: 'audit', label: dict.backoffice.audit, allowed: canAudit, permission: 'audit:read', icon: ScrollText },
     { id: 'settings', label: dict.backoffice.settings, allowed: canSettings, permission: 'settings:payments:manage', icon: Settings },
+  ];
+
+  const navGroups: NavGroup[] = [
+    { key: 'workspace', label: null, ids: ['overview'] },
+    { key: 'sales', label: dict.backoffice.navGroups.sales, ids: ['orders', 'customers', 'messages'] },
+    { key: 'catalog', label: dict.backoffice.navGroups.catalog, ids: ['catalog', 'inventory', 'transfers'] },
+    { key: 'insights', label: dict.backoffice.navGroups.insights, ids: ['marketing', 'reports'] },
+    { key: 'admin', label: dict.backoffice.navGroups.admin, ids: ['audit', 'settings'] },
   ];
 
   const loadScopedData = useCallback(async () => {
@@ -262,11 +279,19 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
     } finally {
       setLoading(false);
     }
-  }, [session, activeOutletId, canTransfers, canCustomers, canUsersManage, canAudit, handleApiError]);
+  }, [session, activeOutletId, canOrders, canInventory, canTransfers, canCustomers, canUsersManage, canAudit, handleApiError]);
 
   useEffect(() => {
     void loadScopedData();
   }, [loadScopedData]);
+
+  const activeNavAllowed = navItems.find((n) => n.id === tab)?.allowed ?? false;
+
+  useEffect(() => {
+    if (!activeNavAllowed && tab !== 'overview') {
+      setTab('overview');
+    }
+  }, [activeNavAllowed, tab]);
 
   if (!session || session.user.role === Role.Customer) {
     return (
@@ -284,61 +309,127 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
       ? outlets
       : outlets.filter((o) => session.user.outletIds.includes(o.id));
 
-  const activeNavAllowed = navItems.find((n) => n.id === tab)?.allowed ?? false;
-
-  useEffect(() => {
-    if (!activeNavAllowed && tab !== 'overview') {
-      setTab('overview');
-    }
-  }, [activeNavAllowed, tab]);
+  const visibleNavItems = navItems.filter((item) => item.allowed);
+  const activeNav = navItems.find((n) => n.id === tab);
 
   const roleOutletLabel =
     session.user.role === Role.Admin
       ? dict.backoffice.allOutlets
       : formatOutletNames(session.user.outletIds, outlets, locale);
 
-  return (
-    <div className="grid gap-8 lg:grid-cols-12 items-start">
-      <aside className="lg:col-span-3 min-w-0 bg-white border border-stone-200 rounded-xl p-4 space-y-4 print:hidden">
-        <div className="pb-3 border-b border-stone-100 space-y-1">
-          <p className="text-sm font-semibold text-stone-900">{session.user.name}</p>
-          <p className="text-xs text-stone-500 capitalize">
-            {session.user.role} · {roleOutletLabel}
-          </p>
-        </div>
-
-        <nav
-          aria-label="Back-office navigation"
-          className="flex lg:flex-col gap-1.5 lg:gap-1 overflow-x-auto pb-1 lg:pb-0"
+  const renderNavButton = (item: NavItem, variant: 'desktop' | 'mobile') => {
+    const Icon = item.icon;
+    const isActive = tab === item.id;
+    if (variant === 'mobile') {
+      return (
+        <button
+          key={item.id}
+          type="button"
+          onClick={() => setTab(item.id)}
+          aria-current={isActive ? 'page' : undefined}
+          className={`flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+            isActive
+              ? 'border-ink bg-ink text-ivory'
+              : 'border-line bg-canvas text-secondary hover:border-line-strong hover:text-primary'
+          }`}
         >
-          {navItems
-            .filter((item) => item.allowed)
-            .map((item) => {
-              const Icon = item.icon;
-              const isActive = tab === item.id;
+          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{item.label}</span>
+        </button>
+      );
+    }
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => setTab(item.id)}
+        aria-current={isActive ? 'page' : undefined}
+        className={`relative flex w-full cursor-pointer items-center gap-2.5 rounded-md py-2 pl-3 pr-2.5 text-left text-[13px] font-medium transition-colors ${
+          isActive
+            ? 'bg-surface text-primary'
+            : 'text-secondary hover:bg-surface hover:text-primary'
+        }`}
+      >
+        {isActive && (
+          <span className="absolute inset-y-1.5 left-0 w-0.5 bg-wine" aria-hidden="true" />
+        )}
+        <Icon
+          className={`h-4 w-4 shrink-0 ${isActive ? 'text-wine' : 'text-secondary'}`}
+          aria-hidden="true"
+        />
+        <span className="truncate">{item.label}</span>
+      </button>
+    );
+  };
+
+  return (
+    <div className="grid items-start gap-6 lg:grid-cols-[224px_minmax(0,1fr)] xl:grid-cols-[252px_minmax(0,1fr)]">
+      <aside className="min-w-0 space-y-4 lg:sticky lg:top-6 print:hidden">
+        <div className="bo-card overflow-hidden">
+          <div className="border-b border-line px-4 py-4">
+            <p className="font-display text-2xl font-semibold leading-none tracking-[0.08em] text-primary">
+              ALPONA
+            </p>
+            <p className="mt-1.5 text-[10px] font-medium uppercase tracking-[0.18em] text-secondary">
+              {dict.backoffice.brandSubtitle}
+            </p>
+          </div>
+
+          {/* Desktop grouped navigation */}
+          <nav
+            aria-label="Back-office navigation"
+            className="hidden space-y-4 px-2 py-3 lg:block"
+          >
+            {navGroups.map((group) => {
+              const items = group.ids
+                .map((id) => visibleNavItems.find((item) => item.id === id))
+                .filter((item): item is NavItem => Boolean(item));
+              if (items.length === 0) return null;
               return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`shrink-0 lg:w-full flex items-center gap-2.5 px-3 py-2 text-xs lg:text-sm font-medium rounded-lg transition-colors cursor-pointer text-left whitespace-nowrap ${
-                    isActive
-                      ? 'bg-teal-700 text-white'
-                      : 'text-stone-700 hover:bg-stone-100'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
+                <div key={group.key} className="space-y-0.5">
+                  {group.label && (
+                    <p className="px-3 pb-1.5 pt-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-secondary">
+                      {group.label}
+                    </p>
+                  )}
+                  {items.map((item) => renderNavButton(item, 'desktop'))}
+                </div>
               );
             })}
-        </nav>
+          </nav>
+
+          {/* Mobile / tablet horizontal navigation */}
+          <nav
+            aria-label="Back-office navigation"
+            className="no-scrollbar flex gap-1.5 overflow-x-auto px-3 py-2.5 lg:hidden"
+          >
+            {visibleNavItems.map((item) => renderNavButton(item, 'mobile'))}
+          </nav>
+
+          <div className="space-y-0.5 border-t border-line bg-surface px-4 py-3">
+            <p className="truncate text-[13px] font-semibold text-primary">{session.user.name}</p>
+            <p className="truncate text-[11px] capitalize text-secondary">
+              {session.user.role} · {roleOutletLabel}
+            </p>
+          </div>
+        </div>
       </aside>
 
-      <div className="lg:col-span-9 min-w-0 space-y-6">
-        <div className="bg-white border border-stone-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 print:hidden">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <label htmlFor="bo-outlet-scope" className="text-xs font-medium text-stone-500 whitespace-nowrap">
+      <div className="min-w-0 space-y-6">
+        <div className="bo-card flex flex-wrap items-center justify-between gap-4 px-4 py-3 print:hidden">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-secondary">
+              {dict.backoffice.backOffice}
+            </p>
+            <p className="truncate text-sm font-medium text-primary">
+              {activeNav?.label ?? dict.backoffice.overview}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor="bo-outlet-scope"
+              className="whitespace-nowrap text-xs font-medium text-secondary"
+            >
               {dict.backoffice.outletScope}
             </label>
             <select
@@ -346,7 +437,7 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
               value={activeOutletId}
               disabled={session.user.role === Role.Sales}
               onChange={(e) => setActiveOutletId(e.target.value)}
-              className="max-w-full px-3 py-1.5 text-sm bg-white border border-stone-300 rounded-lg text-stone-900 disabled:bg-stone-100 focus:outline-none focus:ring-2 focus:ring-teal-700"
+              className="field-input w-auto max-w-full py-1.5 text-xs"
             >
               {session.user.role === Role.Admin && (
                 <option value="ALL">{dict.backoffice.allOutlets}</option>

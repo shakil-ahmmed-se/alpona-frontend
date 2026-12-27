@@ -412,7 +412,16 @@
     "googleCancelled": "Google Sign-In was cancelled.",
     "googleNotConfigured": "Google Sign-In is not configured on the server yet.",
     "googleStaffNotAllowed": "Staff accounts must sign in with email and password.",
-    "googleEmailNotVerified": "Your Google email address is not verified."
+    "googleEmailNotVerified": "Your Google email address is not verified.",
+    "facebookButton": "Continue with Facebook",
+    "facebookCompleting": "Signing in with Facebook…",
+    "facebookFailed": "Facebook Sign-In could not be completed. Please try again.",
+    "facebookCancelled": "Facebook Sign-In was cancelled.",
+    "facebookNotConfigured": "Facebook Sign-In is not configured on the server yet.",
+    "facebookStaffNotAllowed": "Staff accounts must sign in with email and password.",
+    "facebookEmailUnavailable": "Facebook did not share an email address for this account. Allow email access or sign in another way.",
+    "facebookAccountInactive": "This account is inactive. Contact support for help.",
+    "facebookNotice": "Facebook Sign-In is available when connected to the live backend. In this preview, use Phone OTP or Email Sign-In."
   },
   "trust": {
     "supportTitle": "Help & Store Policies",

@@ -101,9 +101,9 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="border border-ink/10 bg-white/70 px-6 py-16 text-center space-y-3">
-      <h3 className="font-display text-3xl font-semibold text-ink">{title}</h3>
-      <p className="text-sm text-stone-600 max-w-md mx-auto leading-relaxed">{body}</p>
+    <div className="bo-card space-y-3 px-6 py-16 text-center">
+      <h3 className="font-display text-3xl font-semibold text-primary">{title}</h3>
+      <p className="mx-auto max-w-md text-sm leading-relaxed text-secondary">{body}</p>
       {action && <div className="pt-2">{action}</div>}
     </div>
   );
@@ -123,22 +123,18 @@ export function ErrorBanner({
   return (
     <div
       role="alert"
-      className="bg-rose-50/80 border border-rose-200 p-5 flex flex-wrap items-center justify-between gap-4"
+      className="flex flex-wrap items-center justify-between gap-4 border border-error-line bg-error-soft p-5"
     >
       <div className="flex items-start gap-3">
-        <AlertCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
+        <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-error" aria-hidden="true" />
         <div className="space-y-0.5">
-          <p className="text-sm font-semibold text-rose-900">{title}</p>
-          <p className="text-xs text-rose-700">{body}</p>
+          <p className="text-sm font-semibold text-error">{title}</p>
+          <p className="text-xs leading-relaxed text-error">{body}</p>
         </div>
       </div>
       {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-800 bg-white border border-rose-300 hover:border-rose-400 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
+        <button type="button" onClick={onRetry} className="btn btn-secondary btn-sm">
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           {retryLabel}
         </button>
       )}
@@ -158,18 +154,14 @@ export function Forbidden403View({
   onAction: () => void;
 }) {
   return (
-    <div className="max-w-lg mx-auto my-12 bg-white border border-stone-200 rounded-xl p-8 text-center space-y-4">
-      <div className="w-10 h-10 rounded-lg bg-stone-100 text-stone-700 flex items-center justify-center mx-auto">
-        <Lock className="w-5 h-5" />
+    <div className="bo-card mx-auto my-12 max-w-lg space-y-4 p-8 text-center">
+      <div className="mx-auto flex h-11 w-11 items-center justify-center border border-line bg-surface text-secondary">
+        <Lock className="h-5 w-5" aria-hidden="true" />
       </div>
-      <h1 className="text-xl font-semibold text-stone-900">{title}</h1>
-      <p className="text-sm text-stone-600 leading-relaxed">{body}</p>
+      <h1 className="font-sans text-xl font-semibold text-primary">{title}</h1>
+      <p className="text-sm leading-relaxed text-secondary">{body}</p>
       <div className="pt-2">
-        <button
-          type="button"
-          onClick={onAction}
-          className="px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-        >
+        <button type="button" onClick={onAction} className="btn btn-primary">
           {actionLabel}
         </button>
       </div>
