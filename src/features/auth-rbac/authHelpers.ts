@@ -43,6 +43,7 @@ export interface ParsedLocationState {
   color: string | null;
   size: string | null;
   supportPage: SupportPageSlug | null;
+  backofficeTab: string | null;
 }
 
 export function isValidBdMobile(raw: string): boolean {
@@ -80,6 +81,7 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
         color: params.get('color'),
         size: params.get('size'),
         supportPage: null,
+      backofficeTab: null,
       };
     }
     return {
@@ -88,6 +90,7 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
       color: null,
       size: null,
       supportPage: null,
+      backofficeTab: null,
     };
   }
 
@@ -98,6 +101,7 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
       color: params.get('color'),
       size: params.get('size'),
       supportPage: null,
+      backofficeTab: null,
     };
   }
 
@@ -109,6 +113,7 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
         color: null,
         size: null,
         supportPage: pageParam,
+      backofficeTab: null,
       };
     }
     return {
@@ -117,6 +122,7 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
       color: null,
       size: null,
       supportPage: null,
+      backofficeTab: null,
     };
   }
 
@@ -127,6 +133,7 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
       color: null,
       size: null,
       supportPage: null,
+      backofficeTab: null,
     };
   }
 
@@ -138,10 +145,22 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
       color: null,
       size: null,
       supportPage: pathMatch,
+      backofficeTab: null,
     };
   }
 
   const normalizedTopLevel = pathMatch === 'track-order' ? 'track' : pathMatch;
+  if (normalizedPath.startsWith('/backoffice')) {
+    const sub = normalizedPath.slice('/backoffice'.length).replace(/^\/+/, '');
+    return {
+      route: 'backoffice',
+      productSlug: null,
+      color: null,
+      size: null,
+      supportPage: null,
+      backofficeTab: sub || null,
+    };
+  }
   if (
     normalizedTopLevel === 'wishlist' ||
     normalizedTopLevel === 'checkout' ||
@@ -155,6 +174,7 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
       color: null,
       size: null,
       supportPage: null,
+      backofficeTab: null,
     };
   }
 
@@ -164,5 +184,6 @@ export function parseLocationToRoute(pathname: string, search: string): ParsedLo
     color: null,
     size: null,
     supportPage: null,
+    backofficeTab: null,
   };
 }

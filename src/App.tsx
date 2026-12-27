@@ -138,6 +138,7 @@ function AppShell() {
   const [supportPage, setSupportPage] = useState<SupportPageSlug>(
     initialLocation.supportPage ?? 'contact',
   );
+  const [backofficeTab, setBackofficeTab] = useState<string | null>(initialLocation.backofficeTab);
   const [trackTarget, setTrackTarget] = useState<{
     orderNumber: string | null;
     phone: string | null;
@@ -1246,7 +1247,10 @@ function AppShell() {
               />
             )}
             {route === 'backoffice' && (
-              <BackOfficeShell onNavigateAuth={() => navigateRoute('auth')} />
+              <BackOfficeShell
+                onNavigateAuth={() => navigateRoute('auth')}
+                initialTab={backofficeTab ?? undefined}
+              />
             )}
             {route === 'auth' && (
               <AuthView

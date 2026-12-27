@@ -79,7 +79,13 @@ type BackOfficeTab =
 
 interface BackOfficeShellProps {
   onNavigateAuth: () => void;
+  initialTab?: string;
 }
+
+const VALID_TABS: BackOfficeTab[] = [
+  'overview', 'orders', 'catalog', 'inventory', 'transfers', 'customers',
+  'marketing', 'campaigns', 'cms', 'messages', 'reports', 'payments', 'audit', 'settings',
+];
 
 interface NavItem {
   id: BackOfficeTab;
@@ -95,11 +101,15 @@ interface NavGroup {
   ids: BackOfficeTab[];
 }
 
-export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
+export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellProps) {
   const { session, activeOutletId, setActiveOutletId, handleApiError } = useAuth();
   const { locale, dict } = useI18n();
 
-  const [tab, setTab] = useState<BackOfficeTab>('overview');
+  const initialTabValid = initialTab && VALID_TABS.includes(initialTab as BackOfficeTab)
+    ? (initialTab as BackOfficeTab)
+    : 'overview';
+
+  const [tab, setTab] = useState<BackOfficeTab>(initialTabValid);
   const [outlets, setOutlets] = useState<Outlet[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [shipments, setShipments] = useState<Shipment[]>([]);
@@ -297,6 +307,14 @@ export function BackOfficeShell({ onNavigateAuth }: BackOfficeShellProps) {
   useEffect(() => {
     void loadScopedData();
   }, [loadScopedData]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const target = tab === 'overview' ? '/backoffice' : `/backoffice/${tab}`;
+    if (window.location.pathname !== target) {
+      window.history.replaceState({}, '', target);
+    }
+  }, [tab]);
 
   const activeNavAllowed = navItems.find((n) => n.id === tab)?.allowed ?? false;
 
