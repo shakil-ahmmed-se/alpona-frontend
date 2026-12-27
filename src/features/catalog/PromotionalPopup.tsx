@@ -27,6 +27,16 @@ export function PromotionalPopup({ onClose }: PromotionalPopupProps) {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const activeRef = useRef(true);
 
+  const isDismissed = (c: Campaign): boolean => {
+    if (c.displayFrequency === 'once_per_session') {
+      return Boolean(sessionStorage.getItem(`${SESSION_PREFIX}${c.id}`));
+    }
+    if (c.displayFrequency === 'once_per_day') {
+      return localStorage.getItem(`${DAY_PREFIX}${c.id}`) === TODAY;
+    }
+    return Boolean(sessionStorage.getItem(`${SESSION_PREFIX}${c.id}`));
+  };
+
   const eligibleCampaigns = useMemo(() => {
     const now = new Date().toISOString();
     return campaigns.filter(
@@ -37,16 +47,6 @@ export function PromotionalPopup({ onClose }: PromotionalPopupProps) {
         !isDismissed(c),
     );
   }, [campaigns]);
-
-  const isDismissed = (c: Campaign): boolean => {
-    if (c.displayFrequency === 'once_per_session') {
-      return Boolean(sessionStorage.getItem(`${SESSION_PREFIX}${c.id}`));
-    }
-    if (c.displayFrequency === 'once_per_day') {
-      return localStorage.getItem(`${DAY_PREFIX}${c.id}`) === TODAY;
-    }
-    return Boolean(sessionStorage.getItem(`${SESSION_PREFIX}${c.id}`));
-  };
 
   const dismiss = (c: Campaign) => {
     if (c.displayFrequency === 'once_per_day') {
