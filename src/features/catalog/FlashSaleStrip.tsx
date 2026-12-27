@@ -115,11 +115,11 @@ export function FlashSaleStrip({ onShopOffers }: FlashSaleStripProps) {
             </span>
             <span className="text-ivory/70">{dict.storefront.flashLimited}</span>
           </p>
-          {title && (
+          {/* {title && (
             <h2 className="font-display text-2xl sm:text-3xl font-medium tracking-tight text-ivory">
               {title}
             </h2>
-          )}
+          )} */}
           <h2 className="font-display text-3xl font-medium leading-[1.08] tracking-tight text-ivory [text-wrap:balance] sm:text-4xl lg:text-[2.75rem]">
             {title}
           </h2>

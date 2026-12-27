@@ -188,8 +188,10 @@ export function BackOfficeCampaignsView({
     }
   };
 
-  const handleUpdateCampaign = async (campaign: Campaign) => {
-    if (!session) return;
+  const handleUpdateCampaign = async () => {
+    if (!session || !editingId) return;
+    const campaign = campaigns.find((c) => c.id === editingId);
+    if (!campaign) return;
     setSaving(true);
     setStatusError(null);
     try {
@@ -322,7 +324,7 @@ export function BackOfficeCampaignsView({
         </div>
 
         <form
-          onSubmit={editingId ? (e) => { e.preventDefault(); void handleUpdateCampaign(draft as Campaign); } : handleCreateCampaign}
+          onSubmit={editingId ? (e) => { e.preventDefault(); void handleUpdateCampaign(); } : handleCreateCampaign}
           className="grid gap-3 sm:grid-cols-4 items-end"
         >
           <div className="sm:col-span-2 space-y-1">
@@ -480,6 +482,22 @@ export function BackOfficeCampaignsView({
               <option value="every_visit">Every visit</option>
               <option value="once_per_session">Once per session</option>
               <option value="once_per_day">Once per day</option>
+            </select>
+          </div>
+          <div className="sm:col-span-2 space-y-1">
+            <label className="block text-[11px] font-medium text-stone-600">
+              Status
+            </label>
+            <select
+              value={draft.status}
+              onChange={(e) =>
+                handleSetDraft({ status: e.target.value as Campaign['status'] })
+              }
+              className="w-full px-2.5 py-2 text-xs border border-stone-300 rounded-lg"
+            >
+              <option value="draft">Draft</option>
+              <option value="published">Published</option>
+              <option value="inactive">Inactive</option>
             </select>
           </div>
           <div className="sm:col-span-2 space-y-1 flex items-end">
@@ -687,7 +705,26 @@ export function BackOfficeCampaignsView({
                             <button
                               type="button"
                               disabled={saving}
-                              onClick={() => setEditingId(c.id)}
+                              onClick={() => {
+                                setEditingId(c.id);
+                                setDraft({
+                                  nameEn: c.nameEn,
+                                  nameBn: c.nameBn ?? c.nameEn,
+                                  descriptionEn: c.descriptionEn ?? '',
+                                  descriptionBn: c.descriptionBn ?? '',
+                                  imageUrl: c.imageUrl,
+                                  ctaText: c.ctaText,
+                                  ctaUrl: c.ctaUrl,
+                                  startDate: c.startDate.slice(0, 16),
+                                  endDate: c.endDate.slice(0, 16),
+                                  displayPriority: c.displayPriority,
+                                  displayFrequency: c.displayFrequency,
+                                  autoplayEnabled: c.autoplayEnabled,
+                                  autoplayInterval: c.autoplayInterval,
+                                  status: c.status,
+                                });
+                                setStatusError(null);
+                              }}
                               className="p-1.5 text-stone-600 bg-white border border-stone-300 hover:bg-stone-50 rounded cursor-pointer"
                               title="Edit"
                             >
