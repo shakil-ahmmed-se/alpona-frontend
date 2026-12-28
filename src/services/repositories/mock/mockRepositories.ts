@@ -48,11 +48,14 @@ import {
 import {
   CourierPartner,
   DeliveryMethod,
+  META_CONNECTED_SOCIAL_CHANNELS,
   OrderFulfillmentStatus,
   OrderPaymentStatus,
   PaymentAttemptStatus,
   PaymentProviderCode,
   Role,
+  SOCIAL_CHANNELS,
+  SOCIAL_CHANNEL_LABELS,
   StockTransferStatus,
   type AuditLog,
   type AuthContext,
@@ -79,6 +82,21 @@ import {
   type Product,
   type Refund,
   type Shipment,
+  type SocialAccount,
+  type SocialChannel,
+  type SocialChannelStatus,
+  type SocialConversation,
+  type SocialConversationDetail,
+  type SocialConversationFilters,
+  type SocialConversationStatus,
+  type SocialCreateConversationInput,
+  type SocialListResult,
+  type SocialMessage,
+  type SocialNote,
+  type SocialProductMatch,
+  type SocialReplyResult,
+  type SocialStatus,
+  type SocialUpdateConversationInput,
   type StockMovement,
   type StockTransfer,
   type User,
@@ -112,6 +130,7 @@ import type {
   ProductListResult,
   ProductRepository,
   SettingsRepository,
+  SocialInboxRepository,
   WishlistRepository,
 } from '../interfaces';
 
@@ -2813,5 +2832,503 @@ export class MockCartRepository implements CartRepository {
       grandTotalPoisha,
       couponCode: coupon?.code ?? null,
     };
+  }
+}
+
+/* ------------------------------ Social Inbox ------------------------------ */
+
+function socialTruncate(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function socialPreviewUrl(slug: string): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://localhost:3001';
+  return `${origin}/products/${slug}`;
+}
+
+function formatSocialTaka(poisha: number): string {
+  return `৳${Math.round(poisha / 100).toLocaleString('en-US')}`;
+}
+
+export class MockSocialInboxRepository implements SocialInboxRepository {
+  private ensure() {
+    const db = mockDbStore.getDb();
+    if (!Array.isArray(db.socialAccounts)) db.socialAccounts = [];
+    if (!Array.isArray(db.socialConversations)) db.socialConversations = [];
+    if (!Array.isArray(db.socialMessages)) db.socialMessages = [];
+    if (!Array.isArray(db.socialNotes)) db.socialNotes = [];
+    return db;
+  }
+
+  private decorateConversation(row: SocialConversation): SocialConversation {
+    const db = this.ensure();
+    const assignee = row.assignedTo ? db.users.find((u) => u.id === row.assignedTo) : null;
+    const account = row.accountId ? db.socialAccounts.find((a) => a.id === row.accountId) : null;
+    // Author names are resolved dynamically so staff renames stay in sync.
+    for (const message of db.socialMessages.filter((m) => m.conversationId === row.id)) {
+      if (message.authorId) {
+        const author = db.users.find((u) => u.id === message.authorId);
+        if (author) message.authorName = author.name;
+      }
+    }
+    for (const note of db.socialNotes.filter((n) => n.conversationId === row.id)) {
+      const author = db.users.find((u) => u.id === note.authorId);
+      if (author) note.authorName = author.name;
+    }
+    return {
+      ...row,
+      assignedToName: assignee?.name ?? row.assignedToName ?? null,
+      accountName: account?.name ?? row.accountName ?? null,
+    };
+  }
+
+  private findConversation(id: string): SocialConversation {
+    const row = this.ensure().socialConversations.find((c) => c.id === id);
+    if (!row) throw new Error('Conversation not found');
+    return row;
+  }
+
+  private buildStatus(): SocialStatus {
+    const db = this.ensure();
+    const connected = (platform: string) =>
+      db.socialAccounts.find((a) => a.platform === platform && a.status === 'CONNECTED') ?? null;
+    const fb = connected('FACEBOOK_PAGE');
+    const ig = connected('INSTAGRAM');
+    const wa = connected('WHATSAPP');
+    const channels: SocialChannelStatus[] = [
+      {
+        channel: 'FACEBOOK_COMMENT',
+        label: SOCIAL_CHANNEL_LABELS.FACEBOOK_COMMENT,
+        configured: Boolean(fb),
+        accountName: fb?.name ?? null,
+        missing: fb ? [] : ['META_PAGE_ID', 'META_PAGE_ACCESS_TOKEN'],
+      },
+      {
+        channel: 'MESSENGER',
+        label: SOCIAL_CHANNEL_LABELS.MESSENGER,
+        configured: Boolean(fb),
+        accountName: fb?.name ?? null,
+        missing: fb ? [] : ['META_PAGE_ID', 'META_PAGE_ACCESS_TOKEN'],
+      },
+      {
+        channel: 'INSTAGRAM_COMMENT',
+        label: SOCIAL_CHANNEL_LABELS.INSTAGRAM_COMMENT,
+        configured: Boolean(ig),
+        accountName: ig?.name ?? null,
+        missing: ig ? [] : ['META_IG_BUSINESS_ACCOUNT_ID', 'META_PAGE_ACCESS_TOKEN'],
+      },
+      {
+        channel: 'INSTAGRAM_DM',
+        label: SOCIAL_CHANNEL_LABELS.INSTAGRAM_DM,
+        configured: Boolean(ig),
+        accountName: ig?.name ?? null,
+        missing: ig ? [] : ['META_IG_BUSINESS_ACCOUNT_ID', 'META_PAGE_ACCESS_TOKEN'],
+      },
+      {
+        channel: 'WHATSAPP',
+        label: SOCIAL_CHANNEL_LABELS.WHATSAPP,
+        configured: Boolean(wa),
+        accountName: wa?.name ?? null,
+        missing: wa ? [] : ['WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_ACCESS_TOKEN'],
+      },
+    ];
+    return {
+      metaConfigured: channels.some((c) => c.configured),
+      webhookConfigured: true,
+      mockMode: true,
+      channels,
+      webhookMissing: [],
+    };
+  }
+
+  async getStatus(auth: AuthContext): Promise<SocialStatus> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:read');
+    return this.buildStatus();
+  }
+
+  async listAccounts(auth: AuthContext): Promise<SocialAccount[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:read');
+    return [...this.ensure().socialAccounts];
+  }
+
+  async syncAccounts(
+    auth: AuthContext,
+  ): Promise<{ accounts: SocialAccount[]; status: SocialStatus }> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'social:manage');
+    const db = this.ensure();
+    const now = new Date().toISOString();
+    for (const account of db.socialAccounts) {
+      account.status = 'CONNECTED';
+      account.updatedAt = now;
+    }
+    mockDbStore.persist();
+    return { accounts: [...db.socialAccounts], status: this.buildStatus() };
+  }
+
+  async listConversations(
+    auth: AuthContext,
+    filters: SocialConversationFilters = {},
+  ): Promise<SocialListResult> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:read');
+    const db = this.ensure();
+    const all = db.socialConversations;
+    const term = filters.query?.trim().toLowerCase();
+    const assignedTo = filters.assignedTo?.trim();
+    const effectiveAssignee =
+      assignedTo && assignedTo.toUpperCase() === 'ME' ? valid.user.id : assignedTo;
+
+    const items = all
+      .filter((c) => (filters.channel ? c.channel === filters.channel : true))
+      .filter((c) => (filters.status ? c.status === filters.status : true))
+      .filter((c) => {
+        if (!effectiveAssignee) return true;
+        if (effectiveAssignee === 'UNASSIGNED') return !c.assignedTo;
+        return c.assignedTo === effectiveAssignee;
+      })
+      .filter((c) => {
+        if (!term) return true;
+        return [
+          c.customerName,
+          c.subject,
+          c.message,
+          c.lastMessagePreview ?? '',
+          c.customerHandle ?? '',
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(term);
+      })
+      .sort((a, b) => {
+        const aTime = Date.parse(a.lastMessageAt ?? a.updatedAt);
+        const bTime = Date.parse(b.lastMessageAt ?? b.updatedAt);
+        return bTime - aTime || b.id.localeCompare(a.id);
+      })
+      .map((c) => this.decorateConversation(c));
+
+    return {
+      items,
+      total: items.length,
+      summary: {
+        total: all.length,
+        new: all.filter((c) => c.status === 'NEW').length,
+        inProgress: all.filter((c) => c.status === 'IN_PROGRESS').length,
+        resolved: all.filter((c) => c.status === 'RESOLVED').length,
+        unassigned: all.filter((c) => !c.assignedTo).length,
+      },
+    };
+  }
+
+  async getConversation(auth: AuthContext, id: string): Promise<SocialConversationDetail> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:read');
+    const db = this.ensure();
+    const conversation = this.decorateConversation(this.findConversation(id));
+    const messages = db.socialMessages
+      .filter((m) => m.conversationId === id)
+      .sort(
+        (a, b) =>
+          Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
+      )
+      .map((m) => ({ ...m }));
+    const notes = db.socialNotes
+      .filter((n) => n.conversationId === id)
+      .sort(
+        (a, b) =>
+          Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
+      )
+      .map((n) => ({
+        ...n,
+        authorName:
+          db.users.find((u) => u.id === n.authorId)?.name ?? n.authorName ?? null,
+      }));
+    return { conversation, messages, notes };
+  }
+
+  async createConversation(
+    auth: AuthContext,
+    input: SocialCreateConversationInput,
+  ): Promise<SocialConversation> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const channel = input.channel;
+    if (!(SOCIAL_CHANNELS as readonly string[]).includes(channel)) {
+      throw new Error('Unsupported social channel');
+    }
+    const customerName = input.customerName.trim();
+    const subject = input.subject.trim();
+    const message = input.message.trim();
+    if (customerName.length < 2) throw new Error('Customer name must be at least 2 characters');
+    if (subject.length < 2) throw new Error('Subject must be at least 2 characters');
+    if (!message) throw new Error('Message is required');
+    const postUrl = input.postUrl?.trim() || null;
+    if (postUrl && !/^https:\/\/\S+$/i.test(postUrl)) {
+      throw new Error('Post link must be a valid https:// URL');
+    }
+    const db = this.ensure();
+    const now = new Date().toISOString();
+    const id = `conv-${Math.random().toString(36).slice(2, 10)}`;
+    const conversation: SocialConversation = {
+      id,
+      channel,
+      customerName,
+      subject,
+      message,
+      postUrl,
+      status: 'NEW',
+      assignedTo: null,
+      assignedToName: null,
+      accountId: null,
+      accountName: null,
+      externalThreadId: null,
+      externalUserId: null,
+      customerHandle: null,
+      source: 'MANUAL',
+      lastMessageAt: now,
+      lastMessagePreview: socialTruncate(message, 180),
+      lastReplyAt: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.socialConversations.push(conversation);
+    db.socialMessages.push({
+      id: `smsg-${Math.random().toString(36).slice(2, 10)}`,
+      conversationId: id,
+      direction: 'INBOUND',
+      senderName: customerName,
+      senderExternalId: null,
+      body: message,
+      attachmentUrl: null,
+      externalId: null,
+      providerMessageId: null,
+      status: 'RECEIVED',
+      errorMessage: null,
+      authorId: null,
+      authorName: null,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return this.decorateConversation(conversation);
+  }
+
+  async updateConversation(
+    auth: AuthContext,
+    id: string,
+    patch: SocialUpdateConversationInput,
+  ): Promise<SocialConversation> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const row = this.findConversation(id);
+    const hasStatus = patch.status !== undefined;
+    const hasAssignee = patch.assignedTo !== undefined;
+    if (!hasStatus && !hasAssignee) {
+      throw new Error('Provide status and/or assignedTo to update');
+    }
+    if (hasStatus) {
+      const status = patch.status as SocialConversationStatus;
+      if (!['NEW', 'IN_PROGRESS', 'RESOLVED'].includes(status)) {
+        throw new Error('Invalid conversation status');
+      }
+    }
+    if (hasAssignee) {
+      assertCan(valid.user, 'contact:assign');
+      const raw = typeof patch.assignedTo === 'string' ? patch.assignedTo.trim() : '';
+      if (!raw) {
+        row.assignedTo = null;
+        row.assignedToName = null;
+      } else {
+        const db = this.ensure();
+        const target = db.users.find(
+          (u) => u.id === raw && u.isActive && u.role !== Role.Customer,
+        );
+        if (!target) throw new Error('Assignee must be an active staff member');
+        if (valid.user.role !== Role.Admin && target.id !== valid.user.id) {
+          const sharesScope = (target.outletIds ?? []).some((outletId) =>
+            valid.user.outletIds.includes(outletId),
+          );
+          if (!sharesScope) throw new Error('Assignee must share one of your outlets');
+        }
+        row.assignedTo = target.id;
+      }
+    }
+    if (hasStatus) row.status = patch.status as SocialConversationStatus;
+    row.updatedAt = new Date().toISOString();
+    mockDbStore.persist();
+    return this.decorateConversation(row);
+  }
+
+  async addNote(auth: AuthContext, id: string, note: string): Promise<SocialNote> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const trimmed = note.trim();
+    if (!trimmed) throw new Error('Note is required');
+    this.findConversation(id);
+    const db = this.ensure();
+    const row: SocialNote = {
+      id: `snote-${Math.random().toString(36).slice(2, 10)}`,
+      conversationId: id,
+      authorId: valid.user.id,
+      authorName: valid.user.name,
+      note: trimmed,
+      createdAt: new Date().toISOString(),
+    };
+    db.socialNotes.push(row);
+    mockDbStore.persist();
+    return row;
+  }
+
+  async reply(
+    auth: AuthContext,
+    id: string,
+    message: string,
+    options: { logOnly?: boolean } = {},
+  ): Promise<SocialReplyResult> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const trimmed = message.trim();
+    if (!trimmed) throw new Error('Reply message is required');
+    const row = this.findConversation(id);
+    const isExternal = row.source === 'META_WEBHOOK' && Boolean(row.externalThreadId);
+    const simulated = isExternal && !options.logOnly;
+    if (
+      simulated &&
+      !(META_CONNECTED_SOCIAL_CHANNELS as readonly string[]).includes(row.channel)
+    ) {
+      throw new Error(
+        'Replies are not supported for this channel yet. Copy the reply and send it on the platform.',
+      );
+    }
+    const db = this.ensure();
+    const now = new Date().toISOString();
+    const outbound: SocialMessage = {
+      id: `smsg-${Math.random().toString(36).slice(2, 10)}`,
+      conversationId: id,
+      direction: 'OUTBOUND',
+      senderName: null,
+      senderExternalId: null,
+      body: trimmed,
+      attachmentUrl: null,
+      externalId: null,
+      providerMessageId: simulated ? `mock-out-${Math.random().toString(36).slice(2, 10)}` : null,
+      status: simulated ? 'SENT' : 'LOGGED',
+      errorMessage: null,
+      authorId: valid.user.id,
+      authorName: valid.user.name,
+      createdAt: now,
+    };
+    db.socialMessages.push(outbound);
+    if (row.status === 'NEW' || row.status === 'RESOLVED') row.status = 'IN_PROGRESS';
+    row.lastReplyAt = now;
+    row.lastMessageAt = now;
+    row.lastMessagePreview = socialTruncate(trimmed, 180);
+    row.updatedAt = now;
+    mockDbStore.persist();
+    return {
+      delivery: simulated ? 'meta' : 'manual',
+      message: outbound,
+      conversation: this.decorateConversation(row),
+    };
+  }
+
+  async searchProducts(
+    auth: AuthContext,
+    query: string,
+    options: { locale?: 'en' | 'bn'; limit?: number; channel?: SocialChannel } = {},
+  ): Promise<SocialProductMatch[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:read');
+    const term = query.trim().toLowerCase();
+    if (term.length < 2) throw new Error('Search query must be at least 2 characters');
+    const db = this.ensure();
+    const limit = Math.min(20, Math.max(1, options.limit ?? 6));
+    const locale = options.locale === 'bn' ? 'bn' : 'en';
+
+    const productMatches = db.products.filter((product) => {
+      if (!product.isPublished) return false;
+      const variants = db.variants.filter((v) => v.productId === product.id);
+      return [
+        product.nameEn,
+        product.nameBn,
+        product.slug,
+        product.brand ?? '',
+        product.fabric ?? '',
+        ...(product.tags ?? []),
+        ...variants.map((v) => v.sku),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(term);
+    });
+
+    return productMatches.slice(0, limit).map((product) => {
+      const variants = db.variants
+        .filter((v) => v.productId === product.id)
+        .map((variant) => {
+          const availableByOutlet: Record<string, number> = {};
+          let totalAvailable = 0;
+          for (const row of db.inventory.filter((i) => i.variantId === variant.id)) {
+            const available = Math.max(0, row.onHand - row.reserved);
+            availableByOutlet[row.outletId] = available;
+            totalAvailable += available;
+          }
+          return {
+            id: variant.id,
+            sku: variant.sku,
+            color: variant.colorName,
+            size: variant.size,
+            pricePoisha:
+              variant.priceOverridePoisha ?? product.discountPricePoisha ?? product.basePricePoisha,
+            availableByOutlet,
+            totalAvailable,
+          };
+        });
+      const totalAvailable = variants.reduce((sum, v) => sum + v.totalAvailable, 0);
+      const sizes = Array.from(new Set(variants.map((v) => v.size).filter(Boolean)));
+      const colors = Array.from(new Set(variants.map((v) => v.color).filter(Boolean)));
+      const pricePoisha = product.discountPricePoisha ?? product.basePricePoisha;
+      const productUrl = socialPreviewUrl(product.slug);
+      const displayName = locale === 'bn' ? product.nameBn : product.nameEn;
+      const suggestedReply =
+        locale === 'bn'
+          ? totalAvailable > 0
+            ? `জি, ${displayName} স্টকে আছে${sizes.length ? ` (সাইজ: ${sizes.join(', ')})` : ''}। দাম ${formatSocialTaka(pricePoisha)}। অর্ডার করতে ভিজিট করুন: ${productUrl}`
+            : `${displayName} এই মুহূর্তে স্টকে নেই। অন্য পণ্য দেখতে ভিজিট করুন: ${productUrl}`
+          : totalAvailable > 0
+            ? `Yes! ${displayName} is available${sizes.length ? ` in ${sizes.join(', ')}` : ''}. Price: ${formatSocialTaka(pricePoisha)}. Order here: ${productUrl}`
+            : `Thanks for asking about ${displayName}. It is currently out of stock. You can browse other products here: ${productUrl}`;
+      return {
+        id: product.id,
+        slug: product.slug,
+        nameEn: product.nameEn,
+        nameBn: product.nameBn,
+        pricePoisha,
+        brand: product.brand ?? null,
+        fabric: product.fabric ?? null,
+        imageUrl: null,
+        productUrl,
+        totalAvailable,
+        sizes,
+        colors,
+        variants,
+        suggestedReply,
+      };
+    });
   }
 }

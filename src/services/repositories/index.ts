@@ -12,6 +12,7 @@ import type {
   OrderRepository,
   ProductRepository,
   SettingsRepository,
+  SocialInboxRepository,
   WishlistRepository,
 } from './interfaces';
 import {
@@ -23,6 +24,7 @@ import {
   HttpOrderRepository,
   HttpProductRepository,
   HttpSettingsRepository,
+  HttpSocialInboxRepository,
   HttpWishlistRepository,
 } from './http/httpRepositories';
 import {
@@ -34,6 +36,7 @@ import {
   MockOrderRepository,
   MockProductRepository,
   MockSettingsRepository,
+  MockSocialInboxRepository,
   MockWishlistRepository,
 } from './mock/mockRepositories';
 
@@ -42,6 +45,7 @@ export interface RepositoryRegistry {
   readonly auth: AuthRepository;
   readonly cart: CartRepository;
   readonly contact: ContactRepository;
+  readonly socialInbox: SocialInboxRepository;
   readonly products: ProductRepository;
   readonly orders: OrderRepository;
   readonly inventory: InventoryRepository;
@@ -64,6 +68,7 @@ export const repositories: RepositoryRegistry =
         auth: new HttpAuthRepository(),
         cart: new HttpCartRepository(),
         contact: new HttpContactRepository(),
+        socialInbox: new HttpSocialInboxRepository(),
         products: new HttpProductRepository(),
         orders: new HttpOrderRepository(),
         inventory: new HttpInventoryRepository(),
@@ -76,6 +81,7 @@ export const repositories: RepositoryRegistry =
         auth: new MockAuthRepository(),
         cart: new MockCartRepository(),
         contact: new MockContactRepository(),
+        socialInbox: new MockSocialInboxRepository(),
         products: new MockProductRepository(),
         orders: new MockOrderRepository(),
         inventory: new MockInventoryRepository(),

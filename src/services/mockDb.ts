@@ -40,9 +40,25 @@ class MockDatabaseStore {
       if (raw) {
         try {
           const parsed = JSON.parse(raw) as MockDatabase;
-          // Databases persisted by older builds predate the contact inbox.
-          if (!Array.isArray(parsed.contactMessages)) {
-            parsed.contactMessages = createSeedDatabase().contactMessages;
+          // Databases persisted by older builds predate the contact inbox and
+          // the Social Inbox tables.
+          if (
+            !Array.isArray(parsed.contactMessages) ||
+            !Array.isArray(parsed.socialConversations) ||
+            !Array.isArray(parsed.socialMessages) ||
+            !Array.isArray(parsed.socialNotes) ||
+            !Array.isArray(parsed.socialAccounts)
+          ) {
+            const seed = createSeedDatabase();
+            if (!Array.isArray(parsed.contactMessages)) {
+              parsed.contactMessages = seed.contactMessages;
+            }
+            if (!Array.isArray(parsed.socialAccounts)) parsed.socialAccounts = seed.socialAccounts;
+            if (!Array.isArray(parsed.socialConversations)) {
+              parsed.socialConversations = seed.socialConversations;
+            }
+            if (!Array.isArray(parsed.socialMessages)) parsed.socialMessages = seed.socialMessages;
+            if (!Array.isArray(parsed.socialNotes)) parsed.socialNotes = seed.socialNotes;
           }
           this.db = parsed;
           return this.db;

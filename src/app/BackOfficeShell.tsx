@@ -31,6 +31,7 @@ import { BackOfficeCustomersView } from '../features/backoffice/BackOfficeCustom
 import { BackOfficeInventoryView } from '../features/backoffice/BackOfficeInventoryView';
 import { BackOfficeMarketingView } from '../features/backoffice/BackOfficeMarketingView';
 import { BackOfficeMessagesView } from '../features/backoffice/BackOfficeMessagesView';
+import { BackOfficeSocialInbox } from '../features/backoffice/BackOfficeSocialInbox';
 import { BackOfficeOrdersView } from '../features/backoffice/BackOfficeOrdersView';
 import { BackOfficeOverview } from '../features/backoffice/BackOfficeOverview';
 import { BackOfficeReportsView } from '../features/backoffice/BackOfficeReportsView';
@@ -38,7 +39,7 @@ import { BackOfficePaymentsView } from '../features/backoffice/BackOfficePayment
 import { BackOfficeSettingsView } from '../features/backoffice/BackOfficeSettingsView';
 import { BackOfficeTransfersView } from '../features/backoffice/BackOfficeTransfersView';
 import { formatOutletNames } from '../features/backoffice/backofficePagination';
-import { SocialPosOrderModal } from '../features/backoffice/SocialPosOrderModal';
+import { SocialPosOrderModal, type SocialOrderPrefill } from '../features/backoffice/SocialPosOrderModal';
 import { OrderInvoiceModal } from '../features/checkout/OrderInvoiceModal';
 import { repositories } from '../services/repositories';
 import type { OrderTrackingBundle, PlatformSettings } from '../services/repositories/interfaces';
@@ -72,6 +73,7 @@ type BackOfficeTab =
   | 'campaigns'
   | 'cms'
   | 'messages'
+  | 'social'
   | 'reports'
   | 'payments'
   | 'audit'
@@ -84,7 +86,7 @@ interface BackOfficeShellProps {
 
 const VALID_TABS: BackOfficeTab[] = [
   'overview', 'orders', 'catalog', 'inventory', 'transfers', 'customers',
-  'marketing', 'campaigns', 'cms', 'messages', 'reports', 'payments', 'audit', 'settings',
+  'marketing', 'campaigns', 'cms', 'messages', 'social', 'reports', 'payments', 'audit', 'settings',
 ];
 
 interface NavItem {
@@ -136,6 +138,7 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [posModalOpen, setPosModalOpen] = useState(false);
+  const [posPrefill, setPosPrefill] = useState<SocialOrderPrefill | null>(null);
   const [createdInvoiceBundle, setCreatedInvoiceBundle] = useState<OrderTrackingBundle | null>(null);
 
   const canOrders = useCan('order:read:outlet');
@@ -162,6 +165,7 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
     { id: 'campaigns', label: locale === 'bn' ? 'প্রচার অভিযান' : 'Promotional Campaigns', allowed: canCampaigns, permission: 'coupons:write', icon: Megaphone },
     { id: 'cms', label: locale === 'bn' ? 'সিএমএস ও ব্যানার' : 'CMS & Banners', allowed: canCatalogManage, permission: 'catalog:update', icon: Layers },
     { id: 'messages', label: dict.backoffice.messages, allowed: canMessages, permission: 'contact:read', icon: MessageSquare },
+    { id: 'social', label: dict.backoffice.social, allowed: canMessages, permission: 'contact:read', icon: MessageSquare },
     { id: 'reports', label: dict.backoffice.reports, allowed: canOutletReports || canGlobalReports, permission: 'report:view:outlet', icon: BarChart3 },
     { id: 'payments', label: 'Payments', allowed: canSettings, permission: 'settings:payments:manage', icon: CreditCard },
     { id: 'audit', label: dict.backoffice.audit, allowed: canAudit, permission: 'audit:read', icon: ScrollText },
@@ -170,7 +174,7 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
 
   const navGroups: NavGroup[] = [
     { key: 'workspace', label: null, ids: ['overview'] },
-    { key: 'sales', label: dict.backoffice.navGroups.sales, ids: ['orders', 'customers', 'messages'] },
+    { key: 'sales', label: dict.backoffice.navGroups.sales, ids: ['orders', 'customers', 'messages', 'social'] },
     { key: 'catalog', label: dict.backoffice.navGroups.catalog, ids: ['catalog', 'cms', 'inventory', 'transfers'] },
     { key: 'insights', label: dict.backoffice.navGroups.insights, ids: ['marketing', 'campaigns', 'reports', 'payments'] },
     { key: 'admin', label: dict.backoffice.navGroups.admin, ids: ['audit', 'settings'] },
@@ -508,7 +512,10 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
                 outlets={outlets}
                 loading={loading}
                 onOpenTab={(next) => setTab(next)}
-                onOpenNewOrder={() => setPosModalOpen(true)}
+                onOpenNewOrder={() => {
+                  setPosPrefill(null);
+                  setPosModalOpen(true);
+                }}
               />
             )}
 
@@ -518,7 +525,10 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
                 outlets={outlets}
                 shipments={shipments}
                 onRefresh={loadScopedData}
-                onOpenNewOrder={() => setPosModalOpen(true)}
+                onOpenNewOrder={() => {
+                  setPosPrefill(null);
+                  setPosModalOpen(true);
+                }}
                 onError={(msg) => setErrorMsg(msg)}
               />
             )}
@@ -582,6 +592,17 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
             {tab === 'messages' && (
               <BackOfficeMessagesView session={session} outlets={outlets} />
             )}
+            {tab === 'social' && (
+              <BackOfficeSocialInbox
+                session={session}
+                outlets={outlets}
+                activeOutletId={activeOutletId}
+                onCreateOrder={(prefill) => {
+                  setPosPrefill(prefill);
+                  setPosModalOpen(true);
+                }}
+              />
+            )}
 
             {tab === 'reports' && (
               <BackOfficeReportsView
@@ -622,14 +643,19 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
 
       <SocialPosOrderModal
         open={posModalOpen}
-        onClose={() => setPosModalOpen(false)}
+        onClose={() => {
+          setPosModalOpen(false);
+          setPosPrefill(null);
+        }}
         outlets={outlets}
         initialOutletId={activeOutletId}
         inventory={inventory}
         products={products}
         variants={variants}
+        prefill={posPrefill}
         onOrderCreated={async (bundle) => {
           setPosModalOpen(false);
+          setPosPrefill(null);
           await loadScopedData();
           setCreatedInvoiceBundle(bundle);
         }}

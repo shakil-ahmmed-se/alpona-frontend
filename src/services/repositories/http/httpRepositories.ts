@@ -13,6 +13,7 @@ import {
   PaymentAttemptStatus,
   PaymentProviderCode,
   Role,
+  SOCIAL_CHANNELS,
   StockTransferStatus,
 } from '../../../shared/types/domain';
 import type {
@@ -42,6 +43,23 @@ import type {
   ProductImage,
   Refund,
   Shipment,
+  SocialAccount,
+  SocialChannel,
+  SocialChannelStatus,
+  SocialConversation,
+  SocialConversationDetail,
+  SocialConversationFilters,
+  SocialConversationSource,
+  SocialConversationStatus,
+  SocialCreateConversationInput,
+  SocialListResult,
+  SocialMessage,
+  SocialMessageStatus,
+  SocialNote,
+  SocialProductMatch,
+  SocialReplyResult,
+  SocialStatus,
+  SocialUpdateConversationInput,
   StockMovement,
   StockMovementReason,
   StockTransfer,
@@ -69,6 +87,7 @@ import type {
   ProductListResult,
   ProductRepository,
   SettingsRepository,
+  SocialInboxRepository,
   WishlistRepository,
 } from '../interfaces';
 import type {
@@ -1955,6 +1974,257 @@ export class HttpContactRepository implements ContactRepository {
       outletIds: Array.isArray(row.outletIds)
         ? (row.outletIds as string[])
         : [],
+    }));
+  }
+}
+
+/* ------------------------------ Social Inbox ------------------------------ */
+
+function mapSocialChannel(value: unknown): SocialChannel {
+  return typeof value === 'string' && (SOCIAL_CHANNELS as readonly string[]).includes(value)
+    ? (value as SocialChannel)
+    : 'MESSENGER';
+}
+
+function mapBackendSocialConversation(raw: any): SocialConversation {
+  return {
+    id: String(raw?.id ?? ''),
+    channel: mapSocialChannel(raw?.channel),
+    customerName: String(raw?.customerName ?? ''),
+    subject: String(raw?.subject ?? ''),
+    message: String(raw?.message ?? ''),
+    postUrl: typeof raw?.postUrl === 'string' && raw.postUrl ? raw.postUrl : null,
+    status: raw?.status === 'IN_PROGRESS' || raw?.status === 'RESOLVED' ? raw.status : 'NEW',
+    assignedTo: raw?.assignedTo ? String(raw.assignedTo) : null,
+    assignedToName: raw?.assignedToName ? String(raw.assignedToName) : null,
+    accountId: raw?.accountId ? String(raw.accountId) : null,
+    accountName: raw?.accountName ? String(raw.accountName) : null,
+    externalThreadId: raw?.externalThreadId ? String(raw.externalThreadId) : null,
+    externalUserId: raw?.externalUserId ? String(raw.externalUserId) : null,
+    customerHandle: raw?.customerHandle ? String(raw.customerHandle) : null,
+    source: (raw?.source === 'META_WEBHOOK' ? 'META_WEBHOOK' : 'MANUAL') as SocialConversationSource,
+    lastMessageAt: raw?.lastMessageAt ? String(raw.lastMessageAt) : null,
+    lastMessagePreview: raw?.lastMessagePreview ? String(raw.lastMessagePreview) : null,
+    lastReplyAt: raw?.lastReplyAt ? String(raw.lastReplyAt) : null,
+    createdAt: String(raw?.createdAt ?? new Date().toISOString()),
+    updatedAt: String(raw?.updatedAt ?? raw?.createdAt ?? new Date().toISOString()),
+  };
+}
+
+function mapBackendSocialMessage(raw: any): SocialMessage {
+  const status = raw?.status;
+  return {
+    id: String(raw?.id ?? ''),
+    conversationId: String(raw?.conversationId ?? ''),
+    direction: raw?.direction === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND',
+    senderName: raw?.senderName ? String(raw.senderName) : null,
+    senderExternalId: raw?.senderExternalId ? String(raw.senderExternalId) : null,
+    body: String(raw?.body ?? ''),
+    attachmentUrl: raw?.attachmentUrl ? String(raw.attachmentUrl) : null,
+    externalId: raw?.externalId ? String(raw.externalId) : null,
+    providerMessageId: raw?.providerMessageId ? String(raw.providerMessageId) : null,
+    status: (status === 'SENT' || status === 'LOGGED' || status === 'FAILED'
+      ? status
+      : 'RECEIVED') as SocialMessageStatus,
+    errorMessage: raw?.errorMessage ? String(raw.errorMessage) : null,
+    authorId: raw?.authorId ? String(raw.authorId) : null,
+    authorName: raw?.authorName ? String(raw.authorName) : null,
+    createdAt: String(raw?.createdAt ?? new Date().toISOString()),
+  };
+}
+
+function mapBackendSocialNote(raw: any): SocialNote {
+  return {
+    id: String(raw?.id ?? ''),
+    conversationId: String(raw?.conversationId ?? ''),
+    authorId: String(raw?.authorId ?? ''),
+    authorName: raw?.authorName ? String(raw.authorName) : null,
+    note: String(raw?.note ?? ''),
+    createdAt: String(raw?.createdAt ?? new Date().toISOString()),
+  };
+}
+
+function mapBackendSocialStatus(raw: any): SocialStatus {
+  const channels: SocialChannelStatus[] = Array.isArray(raw?.channels)
+    ? raw.channels.map((row: any) => ({
+        channel: mapSocialChannel(row?.channel),
+        label: String(row?.label ?? ''),
+        configured: Boolean(row?.configured),
+        accountName: row?.accountName ? String(row.accountName) : null,
+        missing: Array.isArray(row?.missing) ? row.missing.map(String) : [],
+      }))
+    : [];
+  return {
+    metaConfigured: Boolean(raw?.metaConfigured),
+    webhookConfigured: Boolean(raw?.webhookConfigured),
+    mockMode: Boolean(raw?.mockMode),
+    channels,
+    webhookMissing: Array.isArray(raw?.webhookMissing) ? raw.webhookMissing.map(String) : [],
+  };
+}
+
+function mapBackendSocialAccount(raw: any): SocialAccount {
+  return {
+    id: String(raw?.id ?? ''),
+    provider: String(raw?.provider ?? 'META'),
+    platform: String(raw?.platform ?? 'FACEBOOK_PAGE'),
+    name: String(raw?.name ?? ''),
+    externalId: String(raw?.externalId ?? ''),
+    username: raw?.username ? String(raw.username) : null,
+    status: String(raw?.status ?? 'CONNECTED'),
+    tokenSource: String(raw?.tokenSource ?? 'ENV'),
+    connectedAt: String(raw?.connectedAt ?? new Date().toISOString()),
+    updatedAt: String(raw?.updatedAt ?? new Date().toISOString()),
+  };
+}
+
+export class HttpSocialInboxRepository implements SocialInboxRepository {
+  async getStatus(_auth: AuthContext): Promise<SocialStatus> {
+    return mapBackendSocialStatus(await requestJson<any>('/social-inbox/status'));
+  }
+
+  async listAccounts(_auth: AuthContext): Promise<SocialAccount[]> {
+    const raw = await requestJson<any[]>('/social-inbox/accounts');
+    return (raw ?? []).map(mapBackendSocialAccount);
+  }
+
+  async syncAccounts(_auth: AuthContext): Promise<{ accounts: SocialAccount[]; status: SocialStatus }> {
+    const raw = await requestJson<any>('/social-inbox/accounts/sync', { method: 'POST' });
+    return {
+      accounts: (Array.isArray(raw?.accounts) ? raw.accounts : []).map(mapBackendSocialAccount),
+      status: mapBackendSocialStatus(raw?.status),
+    };
+  }
+
+  async listConversations(
+    _auth: AuthContext,
+    filters: SocialConversationFilters = {},
+  ): Promise<SocialListResult> {
+    const params = new URLSearchParams();
+    if (filters.channel) params.set('channel', filters.channel);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.assignedTo?.trim()) params.set('assignedTo', filters.assignedTo.trim());
+    if (filters.query?.trim()) params.set('query', filters.query.trim());
+    const qs = params.toString();
+    const raw = await requestJson<any>(`/social-inbox${qs ? `?${qs}` : ''}`);
+    const items = (Array.isArray(raw?.items) ? raw.items : []).map(mapBackendSocialConversation);
+    const summary = raw?.summary ?? {};
+    return {
+      items,
+      total: Number(raw?.total ?? items.length),
+      summary: {
+        total: Number(summary.total ?? 0),
+        new: Number(summary.new ?? 0),
+        inProgress: Number(summary.inProgress ?? 0),
+        resolved: Number(summary.resolved ?? 0),
+        unassigned: Number(summary.unassigned ?? 0),
+      },
+    };
+  }
+
+  async getConversation(_auth: AuthContext, id: string): Promise<SocialConversationDetail> {
+    const raw = await requestJson<any>(`/social-inbox/${encodeURIComponent(id)}`);
+    return {
+      conversation: mapBackendSocialConversation(raw?.conversation),
+      messages: (Array.isArray(raw?.messages) ? raw.messages : []).map(mapBackendSocialMessage),
+      notes: (Array.isArray(raw?.notes) ? raw.notes : []).map(mapBackendSocialNote),
+    };
+  }
+
+  async createConversation(
+    _auth: AuthContext,
+    input: SocialCreateConversationInput,
+  ): Promise<SocialConversation> {
+    const raw = await requestJson<any>('/social-inbox', {
+      method: 'POST',
+      body: JSON.stringify({
+        channel: input.channel,
+        customerName: input.customerName,
+        subject: input.subject,
+        message: input.message,
+        ...(input.postUrl?.trim() ? { postUrl: input.postUrl.trim() } : {}),
+      }),
+    });
+    return mapBackendSocialConversation(raw);
+  }
+
+  async updateConversation(
+    _auth: AuthContext,
+    id: string,
+    patch: SocialUpdateConversationInput,
+  ): Promise<SocialConversation> {
+    const raw = await requestJson<any>(`/social-inbox/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return mapBackendSocialConversation(raw);
+  }
+
+  async addNote(_auth: AuthContext, id: string, note: string): Promise<SocialNote> {
+    const raw = await requestJson<any>(`/social-inbox/${encodeURIComponent(id)}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ note }),
+    });
+    return mapBackendSocialNote(raw);
+  }
+
+  async reply(
+    _auth: AuthContext,
+    id: string,
+    message: string,
+    options: { logOnly?: boolean } = {},
+  ): Promise<SocialReplyResult> {
+    const raw = await requestJson<any>(`/social-inbox/${encodeURIComponent(id)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({
+        message,
+        ...(options.logOnly ? { deliveryMode: 'LOG_ONLY' } : {}),
+      }),
+    });
+    return {
+      delivery: raw?.delivery === 'meta' ? 'meta' : 'manual',
+      message: mapBackendSocialMessage(raw?.message),
+      conversation: mapBackendSocialConversation(raw?.conversation),
+    };
+  }
+
+  async searchProducts(
+    _auth: AuthContext,
+    query: string,
+    options: { locale?: 'en' | 'bn'; limit?: number; channel?: SocialChannel } = {},
+  ): Promise<SocialProductMatch[]> {
+    const params = new URLSearchParams({ query: query.trim() });
+    if (options.locale) params.set('locale', options.locale);
+    if (options.limit) params.set('limit', String(options.limit));
+    const raw = await requestJson<any[]>(`/social-inbox/products?${params.toString()}`);
+    return (Array.isArray(raw) ? raw : []).map((row) => ({
+      id: String(row.id ?? ''),
+      slug: String(row.slug ?? ''),
+      nameEn: String(row.nameEn ?? ''),
+      nameBn: String(row.nameBn ?? row.nameEn ?? ''),
+      pricePoisha: Number(row.pricePoisha ?? 0),
+      brand: row.brand ? String(row.brand) : null,
+      fabric: row.fabric ? String(row.fabric) : null,
+      imageUrl: row.imageUrl ? String(row.imageUrl) : null,
+      productUrl: String(row.productUrl ?? ''),
+      totalAvailable: Number(row.totalAvailable ?? 0),
+      sizes: Array.isArray(row.sizes) ? row.sizes.map(String) : [],
+      colors: Array.isArray(row.colors) ? row.colors.map(String) : [],
+      variants: (Array.isArray(row.variants) ? row.variants : []).map((v: any) => ({
+        id: String(v.id ?? ''),
+        sku: String(v.sku ?? ''),
+        color: String(v.color ?? ''),
+        size: String(v.size ?? ''),
+        pricePoisha: Number(v.pricePoisha ?? 0),
+        availableByOutlet:
+          v.availableByOutlet && typeof v.availableByOutlet === 'object'
+            ? Object.fromEntries(
+                Object.entries(v.availableByOutlet).map(([outletId, qty]) => [outletId, Number(qty) || 0]),
+              )
+            : {},
+        totalAvailable: Number(v.totalAvailable ?? 0),
+      })),
+      suggestedReply: String(row.suggestedReply ?? ''),
     }));
   }
 }

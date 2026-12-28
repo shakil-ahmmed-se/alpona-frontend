@@ -26,6 +26,16 @@ import { calculateLineTotalPoisha, calculateOrderTotals } from '../../shared/uti
 import { ROLE_LIMITS } from '../auth-rbac/permissions';
 import { computeDeliveryFeePoisha } from '../cart/cartMath';
 
+export interface SocialOrderPrefill {
+  recipientName?: string;
+  phone?: string;
+  channel?: OrderChannel;
+  deliveryNotes?: string;
+  /** Variant SKU to pre-add to the order when stock exists at the outlet. */
+  sku?: string;
+  sourceConversationId?: string;
+}
+
 interface SocialPosOrderModalProps {
   open: boolean;
   onClose: () => void;
@@ -34,6 +44,7 @@ interface SocialPosOrderModalProps {
   inventory: InventoryItem[];
   products: Product[];
   variants: Variant[];
+  prefill?: SocialOrderPrefill | null;
   onOrderCreated: (bundle: OrderTrackingBundle) => Promise<void>;
 }
 
@@ -60,6 +71,7 @@ export function SocialPosOrderModal({
   inventory,
   products,
   variants,
+  prefill,
   onOrderCreated,
 }: SocialPosOrderModalProps) {
   const { session, handleApiError } = useAuth();
@@ -106,6 +118,48 @@ export function SocialPosOrderModal({
     setErrorMsg(null);
     void repositories.settings.listDeliveryZones().then(setZones);
   }, [open, defaultOutletId]);
+
+  // Apply Social Inbox prefill (customer name, phone, channel, notes, product)
+  // once per modal open so staff only review and confirm the order.
+  useEffect(() => {
+    if (!open || !prefill) return;
+    if (prefill.recipientName !== undefined) setRecipientName(prefill.recipientName);
+    if (prefill.phone !== undefined) setPhone(prefill.phone);
+    if (prefill.deliveryNotes !== undefined) setDeliveryNotes(prefill.deliveryNotes);
+    if (prefill.channel) {
+      setChannel(prefill.channel);
+      if (prefill.channel !== OrderChannel.Pos) {
+        setDeliveryMethod(DeliveryMethod.HomeDelivery);
+        setCollectPaymentNow(false);
+      }
+    }
+    if (prefill.sku) {
+      const variant = variants.find((v) => v.sku === prefill.sku);
+      const product = variant ? products.find((p) => p.id === variant.productId) : null;
+      const stockRow = variant
+        ? inventory.find((r) => r.variantId === variant.id && r.outletId === defaultOutletId)
+        : null;
+      const available = stockRow ? Math.max(0, stockRow.onHand - stockRow.reserved) : 0;
+      if (variant && product && available > 0) {
+        setLines([
+          {
+            variant,
+            productName: product.nameEn,
+            unitPricePoisha:
+              variant.priceOverridePoisha ??
+              product.discountPricePoisha ??
+              product.basePricePoisha,
+            qty: 1,
+            available,
+          },
+        ]);
+      } else {
+        setLines([]);
+      }
+    }
+    // `prefill` is a new object only when the inbox opens the modal again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, prefill]);
 
   useEffect(() => {
     if (!open) return;

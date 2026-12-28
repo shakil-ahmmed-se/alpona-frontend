@@ -21,6 +21,7 @@ import {
   MockOrderRepository,
   MockProductRepository,
   MockSettingsRepository,
+  MockSocialInboxRepository,
 } from './mockRepositories';
 
 test('seed database generates 3 outlets, 42 products, 30 customers, and 120 orders', () => {
@@ -669,3 +670,289 @@ test('mock contact inbox validates, de-duplicates, and enforces branch-scoped ma
 
 
 
+
+test('mock social inbox reports channel status, lists accounts, and gates account sync to admins', async () => {
+  mockDbStore.setSkipLatency(true);
+  mockDbStore.reset();
+  const authRepo = new MockAuthRepository();
+  const repo = new MockSocialInboxRepository();
+  const admin = await authRepo.login('admin@alpona.bd', 'password123');
+  const manager = await authRepo.login('manager.dhaka@alpona.bd', 'password123');
+  const sales = await authRepo.login('sales.dhn1@alpona.bd', 'password123');
+  const customer = await authRepo.login('customer@alpona.bd', 'password123');
+
+  const status = await repo.getStatus(admin);
+  assert.equal(status.mockMode, true);
+  assert.equal(status.webhookConfigured, true);
+  assert.equal(status.metaConfigured, true);
+  assert.equal(status.channels.length, 5);
+  const messenger = status.channels.find((c) => c.channel === 'MESSENGER');
+  assert.equal(messenger?.configured, true);
+  assert.match(messenger?.accountName ?? '', /Facebook Page/);
+  assert.deepEqual(messenger?.missing, []);
+
+  const accounts = await repo.listAccounts(admin);
+  assert.equal(accounts.length, 3);
+  assert.ok(accounts.every((a) => a.tokenSource === 'MOCK'));
+
+  await assert.rejects(() => repo.syncAccounts(manager), AuthorizationError);
+  await assert.rejects(() => repo.syncAccounts(sales), AuthorizationError);
+  await assert.rejects(() => repo.getStatus(customer), AuthorizationError);
+
+  // A disconnected account is reported per channel and restored by an admin sync.
+  const db = mockDbStore.getDb();
+  db.socialAccounts[0].status = 'DISCONNECTED';
+  const before = await repo.getStatus(admin);
+  assert.equal(before.channels.find((c) => c.channel === 'MESSENGER')?.configured, false);
+  assert.ok((before.channels.find((c) => c.channel === 'MESSENGER')?.missing ?? []).includes('META_PAGE_ACCESS_TOKEN'));
+  const synced = await repo.syncAccounts(admin);
+  assert.equal(synced.accounts.length, 3);
+  assert.ok(synced.accounts.every((a) => a.status === 'CONNECTED'));
+  assert.equal(synced.status.channels.find((c) => c.channel === 'MESSENGER')?.configured, true);
+});
+
+test('mock social inbox lists, filters, searches and scopes conversations with detail threads', async () => {
+  mockDbStore.setSkipLatency(true);
+  mockDbStore.reset();
+  const authRepo = new MockAuthRepository();
+  const repo = new MockSocialInboxRepository();
+  const admin = await authRepo.login('admin@alpona.bd', 'password123');
+  const sales = await authRepo.login('sales.dhn1@alpona.bd', 'password123');
+  const customer = await authRepo.login('customer@alpona.bd', 'password123');
+
+  const all = await repo.listConversations(admin);
+  assert.equal(all.total, 7);
+  assert.equal(all.items.length, 7);
+  assert.deepEqual(all.summary, { total: 7, new: 4, inProgress: 2, resolved: 1, unassigned: 4 });
+  // Newest activity first: the WhatsApp enquiry is 12 minutes old.
+  assert.equal(all.items[0].id, 'conv-wa-001');
+  assert.equal(all.items[0].assignedToName, null);
+
+  const fb = await repo.listConversations(admin, { channel: 'FACEBOOK_COMMENT' });
+  assert.deepEqual(fb.items.map((c) => c.id), ['conv-fb-001']);
+  const wa = await repo.listConversations(admin, { channel: 'WHATSAPP' });
+  assert.equal(wa.total, 2);
+  const resolved = await repo.listConversations(admin, { status: 'RESOLVED' });
+  assert.deepEqual(resolved.items.map((c) => c.id), ['conv-man-001']);
+  // Summary totals stay global, matching the backend response.
+  assert.equal(resolved.summary.total, 7);
+
+  const mine = await repo.listConversations(sales, { assignedTo: 'ME' });
+  assert.equal(mine.total, 2);
+  assert.ok(mine.items.every((c) => c.assignedTo === sales.user.id));
+  assert.ok(mine.items.every((c) => c.assignedToName === sales.user.name));
+  const unassigned = await repo.listConversations(admin, { assignedTo: 'UNASSIGNED' });
+  assert.equal(unassigned.total, 4);
+
+  const search = await repo.listConversations(admin, { query: '  JAMDANI ' });
+  assert.deepEqual(search.items.map((c) => c.id), ['conv-fb-001']);
+  const combined = await repo.listConversations(sales, {
+    channel: 'MESSENGER',
+    assignedTo: 'ME',
+    status: 'IN_PROGRESS',
+  });
+  assert.deepEqual(combined.items.map((c) => c.id), ['conv-msg-001']);
+
+  const detail = await repo.getConversation(sales, 'conv-msg-001');
+  assert.equal(detail.conversation.id, 'conv-msg-001');
+  assert.equal(detail.messages.length, 2);
+  assert.equal(detail.messages[0].direction, 'INBOUND');
+  assert.equal(detail.messages[1].direction, 'OUTBOUND');
+  assert.equal(detail.messages[1].status, 'SENT');
+  assert.equal(detail.messages[1].authorName, sales.user.name);
+  assert.equal(detail.notes.length, 1);
+  assert.equal(detail.notes[0].authorName, sales.user.name);
+
+  await assert.rejects(() => repo.getConversation(admin, 'conv-missing'), /not found/i);
+  await assert.rejects(() => repo.listConversations(customer), AuthorizationError);
+  await assert.rejects(() => repo.getConversation(customer, 'conv-fb-001'), AuthorizationError);
+});
+
+test('mock social inbox logs manual conversations, records LOGGED replies, and enforces RBAC', async () => {
+  mockDbStore.setSkipLatency(true);
+  mockDbStore.reset();
+  const authRepo = new MockAuthRepository();
+  const repo = new MockSocialInboxRepository();
+  const admin = await authRepo.login('admin@alpona.bd', 'password123');
+  const manager = await authRepo.login('manager.dhaka@alpona.bd', 'password123');
+  const sales = await authRepo.login('sales.dhn1@alpona.bd', 'password123');
+  const customer = await authRepo.login('customer@alpona.bd', 'password123');
+
+  await assert.rejects(
+    () =>
+      repo.createConversation(customer, {
+        channel: 'MESSENGER',
+        customerName: 'Customer User',
+        subject: 'Question',
+        message: 'Hello',
+      }),
+    AuthorizationError,
+  );
+  await assert.rejects(
+    () =>
+      repo.createConversation(sales, {
+        channel: 'MESSENGER',
+        customerName: 'A',
+        subject: 'Subject',
+        message: 'Hi',
+      }),
+    /at least 2/i,
+  );
+  await assert.rejects(
+    () =>
+      repo.createConversation(sales, {
+        channel: 'MESSENGER',
+        customerName: 'Valid Name',
+        subject: 'Subject',
+        message: 'Hi',
+        postUrl: 'http://facebook.com/x',
+      }),
+    /https/i,
+  );
+  await assert.rejects(
+    () =>
+      repo.createConversation(sales, {
+        channel: 'BOGUS' as never,
+        customerName: 'Valid Name',
+        subject: 'Subject',
+        message: 'Hi',
+      }),
+    /Unsupported/i,
+  );
+
+  const created = await repo.createConversation(sales, {
+    channel: 'INSTAGRAM_DM',
+    customerName: '  Nusrat Jahan  ',
+    subject: '  Kurti price  ',
+    message: '  Is the emerald kurti available in M?  ',
+    postUrl: 'https://instagram.com/p/abc123/',
+  });
+  assert.match(created.id, /^conv-/);
+  assert.equal(created.customerName, 'Nusrat Jahan');
+  assert.equal(created.source, 'MANUAL');
+  assert.equal(created.status, 'NEW');
+  assert.equal(created.assignedTo, null);
+  assert.equal(created.postUrl, 'https://instagram.com/p/abc123/');
+  assert.equal(created.lastMessagePreview, 'Is the emerald kurti available in M?');
+  assert.equal((await repo.listConversations(sales)).total, 8);
+  const createdDetail = await repo.getConversation(sales, created.id);
+  assert.equal(createdDetail.messages.length, 1);
+  assert.equal(createdDetail.messages[0].direction, 'INBOUND');
+  assert.equal(createdDetail.messages[0].senderName, 'Nusrat Jahan');
+
+  // Manual conversation replies are stored as LOGGED and move the thread to IN_PROGRESS.
+  await assert.rejects(() => repo.reply(sales, created.id, '   '), /required/i);
+  const manualReply = await repo.reply(sales, created.id, '  Yes, size M is in stock.  ');
+  assert.equal(manualReply.delivery, 'manual');
+  assert.equal(manualReply.message.direction, 'OUTBOUND');
+  assert.equal(manualReply.message.status, 'LOGGED');
+  assert.equal(manualReply.message.body, 'Yes, size M is in stock.');
+  assert.equal(manualReply.message.providerMessageId, null);
+  assert.equal(manualReply.message.authorName, sales.user.name);
+  assert.equal(manualReply.conversation.status, 'IN_PROGRESS');
+  assert.ok(manualReply.conversation.lastReplyAt);
+  assert.equal(manualReply.conversation.lastMessagePreview, 'Yes, size M is in stock.');
+
+  // External Meta threads simulate Graph API delivery unless LOG_ONLY is requested.
+  await assert.rejects(() => repo.reply(customer, 'conv-fb-001', 'Nope'), AuthorizationError);
+  const metaReply = await repo.reply(sales, 'conv-fb-001', 'It is available in L.');
+  assert.equal(metaReply.delivery, 'meta');
+  assert.equal(metaReply.message.status, 'SENT');
+  assert.match(metaReply.message.providerMessageId ?? '', /^mock-out-/);
+  const loggedMeta = await repo.reply(sales, 'conv-fb-001', 'Logged copy', { logOnly: true });
+  assert.equal(loggedMeta.delivery, 'manual');
+  assert.equal(loggedMeta.message.status, 'LOGGED');
+  assert.equal(loggedMeta.message.providerMessageId, null);
+
+  // Channels without a platform send API can only be recorded manually.
+  const db = mockDbStore.getDb();
+  const yt = db.socialConversations.find((c) => c.id === 'conv-yt-001');
+  assert.ok(yt);
+  yt.source = 'META_WEBHOOK';
+  yt.externalThreadId = 'yt-thread-001';
+  await assert.rejects(() => repo.reply(sales, 'conv-yt-001', 'Try auto'), /not supported/i);
+  const ytLogged = await repo.reply(sales, 'conv-yt-001', 'Recorded manually', { logOnly: true });
+  assert.equal(ytLogged.delivery, 'manual');
+  assert.equal(ytLogged.message.status, 'LOGGED');
+
+  // Internal notes.
+  await assert.rejects(() => repo.addNote(sales, created.id, '   '), /required/i);
+  const note = await repo.addNote(sales, created.id, '  Customer wants delivery by Friday.  ');
+  assert.equal(note.note, 'Customer wants delivery by Friday.');
+  assert.equal(note.authorName, sales.user.name);
+  assert.equal(note.conversationId, created.id);
+
+  // Status updates: sales may move status; only managers/admins may assign.
+  await assert.rejects(() => repo.updateConversation(sales, created.id, {}), /Provide status/i);
+  await assert.rejects(
+    () => repo.updateConversation(sales, created.id, { status: 'CLOSED' as never }),
+    /Invalid conversation status/i,
+  );
+  await assert.rejects(
+    () => repo.updateConversation(sales, created.id, { assignedTo: 'u-sales-1' }),
+    AuthorizationError,
+  );
+  const resolved = await repo.updateConversation(sales, created.id, { status: 'RESOLVED' });
+  assert.equal(resolved.status, 'RESOLVED');
+  await assert.rejects(
+    () => repo.updateConversation(manager, created.id, { assignedTo: 'u-nobody' }),
+    /active staff/i,
+  );
+  await assert.rejects(
+    () => repo.updateConversation(manager, created.id, { assignedTo: 'u-mgr-2' }),
+    /share one of your outlets/i,
+  );
+  const assigned = await repo.updateConversation(manager, created.id, { assignedTo: 'u-sales-1' });
+  assert.equal(assigned.assignedTo, 'u-sales-1');
+  assert.equal(assigned.assignedToName, sales.user.name);
+  const unassigned = await repo.updateConversation(manager, created.id, { assignedTo: null });
+  assert.equal(unassigned.assignedTo, null);
+  assert.equal(unassigned.assignedToName, null);
+  const adminAssigned = await repo.updateConversation(admin, created.id, { assignedTo: 'u-mgr-2' });
+  assert.equal(adminAssigned.assignedTo, 'u-mgr-2');
+});
+
+test('mock social inbox product lookup returns stock by outlet, variants and localized suggested replies', async () => {
+  mockDbStore.setSkipLatency(true);
+  mockDbStore.reset();
+  const authRepo = new MockAuthRepository();
+  const repo = new MockSocialInboxRepository();
+  const sales = await authRepo.login('sales.dhn1@alpona.bd', 'password123');
+  const customer = await authRepo.login('customer@alpona.bd', 'password123');
+
+  await assert.rejects(() => repo.searchProducts(sales, 'a'), /at least 2/i);
+  await assert.rejects(() => repo.searchProducts(customer, 'panjabi'), AuthorizationError);
+  assert.deepEqual(await repo.searchProducts(sales, 'zzzznotfound'), []);
+
+  const results = await repo.searchProducts(sales, 'panjabi', { locale: 'en', limit: 3 });
+  assert.ok(results.length > 0 && results.length <= 3);
+  const product = results[0];
+  assert.match(product.productUrl, /\/products\/[a-z0-9-]+$/);
+  assert.ok(product.variants.length > 0);
+  assert.ok(product.sizes.length > 0);
+  const variant = product.variants[0];
+  assert.ok(variant.sku.length > 0);
+  assert.equal(
+    Object.values(variant.availableByOutlet).reduce((sum, qty) => sum + qty, 0),
+    variant.totalAvailable,
+  );
+  assert.equal(
+    product.variants.reduce((sum, v) => sum + v.totalAvailable, 0),
+    product.totalAvailable,
+  );
+  if (product.totalAvailable > 0) {
+    assert.match(product.suggestedReply, /is available/);
+    assert.match(product.suggestedReply, /৳/);
+  } else {
+    assert.match(product.suggestedReply, /out of stock/i);
+  }
+  assert.ok(product.suggestedReply.includes(product.productUrl));
+
+  const bangla = await repo.searchProducts(sales, 'panjabi', { locale: 'bn', limit: 1 });
+  assert.equal(bangla.length, 1);
+  assert.match(bangla[0].suggestedReply, /স্টকে/);
+  assert.ok(bangla[0].suggestedReply.includes(bangla[0].productUrl));
+
+  const clamped = await repo.searchProducts(sales, 'cotton', { limit: 100 });
+  assert.ok(clamped.length <= 20);
+});

@@ -531,3 +531,195 @@ export interface ContactAssignee {
   role: Role;
   outletIds: string[];
 }
+
+/** Social Inbox domain types (shared with backend src/modules/social-inbox). */
+export const SOCIAL_CHANNELS = [
+  'FACEBOOK_COMMENT',
+  'MESSENGER',
+  'INSTAGRAM_COMMENT',
+  'INSTAGRAM_DM',
+  'WHATSAPP',
+  'YOUTUBE',
+  'TIKTOK',
+  'GOOGLE_BUSINESS',
+] as const;
+
+export type SocialChannel = (typeof SOCIAL_CHANNELS)[number];
+
+export const META_CONNECTED_SOCIAL_CHANNELS: ReadonlyArray<SocialChannel> = [
+  'FACEBOOK_COMMENT',
+  'MESSENGER',
+  'INSTAGRAM_COMMENT',
+  'INSTAGRAM_DM',
+  'WHATSAPP',
+];
+
+export const SOCIAL_CHANNEL_LABELS: Record<SocialChannel, string> = {
+  FACEBOOK_COMMENT: 'Facebook comments',
+  MESSENGER: 'Messenger',
+  INSTAGRAM_COMMENT: 'Instagram comments',
+  INSTAGRAM_DM: 'Instagram DMs',
+  WHATSAPP: 'WhatsApp',
+  YOUTUBE: 'YouTube',
+  TIKTOK: 'TikTok',
+  GOOGLE_BUSINESS: 'Google Business',
+};
+
+export const SOCIAL_STATUSES = ['NEW', 'IN_PROGRESS', 'RESOLVED'] as const;
+export type SocialConversationStatus = (typeof SOCIAL_STATUSES)[number];
+
+export type SocialConversationSource = 'MANUAL' | 'META_WEBHOOK';
+export type SocialMessageDirection = 'INBOUND' | 'OUTBOUND';
+export type SocialMessageStatus = 'RECEIVED' | 'SENT' | 'LOGGED' | 'FAILED';
+
+export interface SocialConversation {
+  id: string;
+  channel: SocialChannel;
+  customerName: string;
+  subject: string;
+  message: string;
+  postUrl: string | null;
+  status: SocialConversationStatus;
+  assignedTo: string | null;
+  assignedToName: string | null;
+  accountId: string | null;
+  accountName: string | null;
+  externalThreadId: string | null;
+  externalUserId: string | null;
+  customerHandle: string | null;
+  source: SocialConversationSource;
+  lastMessageAt: string | null;
+  lastMessagePreview: string | null;
+  lastReplyAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SocialMessage {
+  id: string;
+  conversationId: string;
+  direction: SocialMessageDirection;
+  senderName: string | null;
+  senderExternalId: string | null;
+  body: string;
+  attachmentUrl: string | null;
+  externalId: string | null;
+  providerMessageId: string | null;
+  status: SocialMessageStatus;
+  errorMessage: string | null;
+  authorId: string | null;
+  authorName: string | null;
+  createdAt: string;
+}
+
+export interface SocialNote {
+  id: string;
+  conversationId: string;
+  authorId: string;
+  authorName: string | null;
+  note: string;
+  createdAt: string;
+}
+
+export interface SocialConversationDetail {
+  conversation: SocialConversation;
+  messages: SocialMessage[];
+  notes: SocialNote[];
+}
+
+export interface SocialListSummary {
+  total: number;
+  new: number;
+  inProgress: number;
+  resolved: number;
+  unassigned: number;
+}
+
+export interface SocialListResult {
+  items: SocialConversation[];
+  total: number;
+  summary: SocialListSummary;
+}
+
+export interface SocialConversationFilters {
+  channel?: SocialChannel | '';
+  status?: SocialConversationStatus | '';
+  /** Staff user id, 'UNASSIGNED', or 'ME'. */
+  assignedTo?: string;
+  query?: string;
+}
+
+export interface SocialChannelStatus {
+  channel: SocialChannel;
+  label: string;
+  configured: boolean;
+  accountName: string | null;
+  missing: string[];
+}
+
+export interface SocialStatus {
+  metaConfigured: boolean;
+  webhookConfigured: boolean;
+  mockMode: boolean;
+  channels: SocialChannelStatus[];
+  webhookMissing: string[];
+}
+
+export interface SocialAccount {
+  id: string;
+  provider: string;
+  platform: 'FACEBOOK_PAGE' | 'INSTAGRAM' | 'WHATSAPP' | string;
+  name: string;
+  externalId: string;
+  username: string | null;
+  status: string;
+  tokenSource: string;
+  connectedAt: string;
+  updatedAt: string;
+}
+
+export interface SocialCreateConversationInput {
+  channel: SocialChannel;
+  customerName: string;
+  subject: string;
+  message: string;
+  postUrl?: string;
+}
+
+export interface SocialUpdateConversationInput {
+  status?: SocialConversationStatus;
+  assignedTo?: string | null;
+}
+
+export interface SocialReplyResult {
+  delivery: 'meta' | 'manual';
+  message: SocialMessage;
+  conversation: SocialConversation;
+}
+
+export interface SocialProductVariant {
+  id: string;
+  sku: string;
+  color: string;
+  size: string;
+  pricePoisha: number;
+  availableByOutlet: Record<string, number>;
+  totalAvailable: number;
+}
+
+export interface SocialProductMatch {
+  id: string;
+  slug: string;
+  nameEn: string;
+  nameBn: string;
+  pricePoisha: number;
+  brand: string | null;
+  fabric: string | null;
+  imageUrl: string | null;
+  productUrl: string;
+  totalAvailable: number;
+  sizes: string[];
+  colors: string[];
+  variants: SocialProductVariant[];
+  suggestedReply: string;
+}

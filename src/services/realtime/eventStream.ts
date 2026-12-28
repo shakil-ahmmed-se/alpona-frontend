@@ -2,7 +2,8 @@ export type RealtimeEventType =
   | 'contact:created'
   | 'order:created'
   | 'order:updated'
-  | 'inventory:updated';
+  | 'inventory:updated'
+  | 'social:updated';
 
 export interface RealtimeEvent {
   type: RealtimeEventType;

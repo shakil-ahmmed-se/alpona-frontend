@@ -35,6 +35,18 @@ import type {
   Refund,
   Role,
   Shipment,
+  SocialAccount,
+  SocialChannel,
+  SocialConversation,
+  SocialConversationDetail,
+  SocialConversationFilters,
+  SocialCreateConversationInput,
+  SocialListResult,
+  SocialNote,
+  SocialProductMatch,
+  SocialReplyResult,
+  SocialStatus,
+  SocialUpdateConversationInput,
   StockMovement,
   StockTransfer,
   StockTransferStatus,
@@ -359,4 +371,44 @@ export interface ContactRepository {
   assign(auth: AuthContext, id: string, assignedTo: string | null): Promise<ContactMessage>;
   updateNotes(auth: AuthContext, id: string, adminNotes: string): Promise<ContactMessage>;
   listAssignees(auth: AuthContext): Promise<ContactAssignee[]>;
+}
+
+/**
+ * Social Inbox repository. Backed by the NestJS `social-inbox` module in API
+ * mode (Meta webhook ingestion + Graph API replies) and by seeded in-memory
+ * data in mock mode (manual mode only: no platform sync). Conversation queues,
+ * notes and product lookup require `contact:read`; replies and status changes
+ * require `contact:update`; assignment requires `contact:assign`; account sync
+ * requires `social:manage`.
+ */
+export interface SocialInboxRepository {
+  getStatus(auth: AuthContext): Promise<SocialStatus>;
+  listAccounts(auth: AuthContext): Promise<SocialAccount[]>;
+  syncAccounts(auth: AuthContext): Promise<{ accounts: SocialAccount[]; status: SocialStatus }>;
+  listConversations(
+    auth: AuthContext,
+    filters?: SocialConversationFilters,
+  ): Promise<SocialListResult>;
+  getConversation(auth: AuthContext, id: string): Promise<SocialConversationDetail>;
+  createConversation(
+    auth: AuthContext,
+    input: SocialCreateConversationInput,
+  ): Promise<SocialConversation>;
+  updateConversation(
+    auth: AuthContext,
+    id: string,
+    patch: SocialUpdateConversationInput,
+  ): Promise<SocialConversation>;
+  addNote(auth: AuthContext, id: string, note: string): Promise<SocialNote>;
+  reply(
+    auth: AuthContext,
+    id: string,
+    message: string,
+    options?: { logOnly?: boolean },
+  ): Promise<SocialReplyResult>;
+  searchProducts(
+    auth: AuthContext,
+    query: string,
+    options?: { locale?: 'en' | 'bn'; limit?: number; channel?: SocialChannel },
+  ): Promise<SocialProductMatch[]>;
 }
