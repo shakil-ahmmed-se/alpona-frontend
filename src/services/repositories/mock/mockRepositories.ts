@@ -105,6 +105,7 @@ import type {
   OrderFilterParams,
   OrderRepository,
   OrderTrackingBundle,
+  OtpSendResult,
   PlatformSettings,
   ProductDetailAggregate,
   ProductFilterParams,
@@ -113,6 +114,12 @@ import type {
   SettingsRepository,
   WishlistRepository,
 } from '../interfaces';
+
+import {
+  DEMO_CUSTOMER_EMAIL,
+  DEMO_CUSTOMER_PHONE,
+  DEMO_OTP_CODE,
+} from '../../../features/auth-rbac/authHelpers';
 
 const failedLoginAttempts = new Map<string, { count: number; lockedUntil: number }>();
 
@@ -184,6 +191,27 @@ export class MockAuthRepository implements AuthRepository {
     this.currentSession = session;
     mockDbStore.saveSession(session);
     return session;
+  }
+
+  async sendOtp(phone: string): Promise<OtpSendResult> {
+    await mockDbStore.simulateNetwork(true);
+    const cleaned = normalizeBdPhone(phone);
+    if (!/^01[3-9]\d{8}$/.test(cleaned)) {
+      throw new Error('validation.bd_phone_invalid');
+    }
+    return { phone: cleaned, expiresInSeconds: 300, devOtp: DEMO_OTP_CODE };
+  }
+
+  async verifyOtp(phone: string, code: string): Promise<AuthContext> {
+    await mockDbStore.simulateNetwork(false);
+    const cleaned = normalizeBdPhone(phone);
+    if (code.trim() !== DEMO_OTP_CODE) {
+      throw new Error('auth.otpInvalid');
+    }
+    if (cleaned !== DEMO_CUSTOMER_PHONE) {
+      throw new Error('auth.otpDemoPhoneOnly');
+    }
+    return this.login(DEMO_CUSTOMER_EMAIL, 'password123');
   }
 
   getGoogleLoginUrl(): string | null {
@@ -1331,6 +1359,12 @@ export class MockOrderRepository implements OrderRepository {
     db.payments.unshift(attempt);
     mockDbStore.persist();
     return { order, attempt };
+  }
+
+  async getPaymentResult(_token: string): Promise<Order | null> {
+    // Signed gateway result tokens are only issued by the real backend
+    // payment redirect; the local mock gateway resolves payments in-page.
+    return null;
   }
 
   async trackByOrderNumber(

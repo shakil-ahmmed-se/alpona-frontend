@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/shared/utils/money.test.ts src/features/auth-rbac/permissions.test.ts src/features/payments/stateMachine.test.ts src/services/repositories/mock/mockRepositories.test.ts src/features/catalog/variantLogic.test.ts src/features/catalog/wishlistHelpers.test.ts src/features/cart/cartMath.test.ts src/features/cart/shippingProgress.test.ts src/features/backoffice/backofficeAnalytics.test.ts src/features/backoffice/reportsAndFcommerce.test.ts"
+    "test": "tsx --test src/shared/utils/money.test.ts src/features/auth-rbac/authHelpers.test.ts src/features/auth-rbac/permissions.test.ts src/features/payments/stateMachine.test.ts src/services/repositories/mock/mockRepositories.test.ts src/features/catalog/variantLogic.test.ts src/features/catalog/wishlistHelpers.test.ts src/features/cart/cartMath.test.ts src/features/cart/shippingProgress.test.ts src/features/backoffice/backofficeAnalytics.test.ts src/features/backoffice/reportsAndFcommerce.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

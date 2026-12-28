@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { mockDbStore } from '../../services/mockDb';
+import { uploadAdminImage } from '../../services/mediaUpload';
 
 const API_BASE =
   (typeof import.meta !== 'undefined' &&
@@ -181,10 +182,10 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
               <label className="block text-xs text-stone-600 mb-1">Hero Background Image (Upload or URL) *</label>
               <div className="flex gap-2">
                 <input
-                  required
-                  value={bannerImage}
+                  required={!bannerImage.startsWith('data:')}
+                  value={bannerImage.startsWith('data:') ? '' : bannerImage}
                   onChange={(e) => setBannerImage(e.target.value)}
-                  placeholder="https://... or upload from computer"
+                  placeholder={bannerImage.startsWith('data:') ? 'Legacy embedded image retained' : 'https://... or upload from computer'}
                   className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg"
                 />
                 <label className="shrink-0 px-3 py-2 text-xs font-medium bg-stone-100 border border-stone-300 rounded-lg cursor-pointer hover:bg-stone-200">
@@ -193,16 +194,12 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
                     type="file"
                     accept="image/*"
                     className="hidden"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        if (typeof reader.result === 'string') {
-                          setBannerImage(reader.result);
-                        }
-                      };
-                      reader.readAsDataURL(file);
+                      try { setBannerImage(await uploadAdminImage(file)); }
+                      catch (err) { window.alert(err instanceof Error ? err.message : 'Upload failed'); }
+                      e.target.value = '';
                     }}
                   />
                 </label>

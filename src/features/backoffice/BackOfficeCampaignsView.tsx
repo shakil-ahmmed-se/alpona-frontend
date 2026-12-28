@@ -11,6 +11,7 @@ import {
   useState,
   type FormEvent,
 } from 'react';
+import { uploadAdminImage } from '../../services/mediaUpload';
 import {
   ArrowRight,
   Edit2,
@@ -378,10 +379,10 @@ export function BackOfficeCampaignsView({
             </label>
             <div className="flex gap-2">
               <input
-                required
-                value={draft.imageUrl}
+                required={!draft.imageUrl.startsWith('data:')}
+                value={draft.imageUrl.startsWith('data:') ? '' : draft.imageUrl}
                 onChange={(e) => handleSetDraft({ imageUrl: e.target.value })}
-                placeholder="https://... or /src/assets/images/..."
+                placeholder={draft.imageUrl.startsWith('data:') ? 'Legacy embedded image retained' : 'https://... or upload an image'}
                 className="flex-1 px-3 py-2 text-xs border border-stone-300 rounded-lg"
               />
               <label className="shrink-0 px-3 py-2 text-xs font-medium bg-stone-100 border border-stone-300 rounded-lg cursor-pointer hover:bg-stone-200">
@@ -391,16 +392,12 @@ export function BackOfficeCampaignsView({
                   accept="image/*"
                   className="hidden"
                   ref={imageInputRef}
-                  onChange={(e) => {
+                  onChange={async (e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
-                    const reader = new FileReader();
-                    reader.onload = () => {
-                      if (typeof reader.result === 'string') {
-                        handleSetDraft({ imageUrl: reader.result });
-                      }
-                    };
-                    reader.readAsDataURL(file);
+                    try { handleSetDraft({ imageUrl: await uploadAdminImage(file) }); }
+                    catch (err) { window.alert(err instanceof Error ? err.message : 'Upload failed'); }
+                    e.target.value = '';
                   }}
                 />
               </label>

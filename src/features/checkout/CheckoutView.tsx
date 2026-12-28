@@ -7,12 +7,19 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Ban,
   CheckCircle2,
+  Clock,
   FileText,
+  Info,
+  Loader2,
   MapPin,
+  Package,
+  RefreshCw,
   ShieldCheck,
   Tag,
   Truck,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../../app/authContext';
 import { useI18n } from '../../app/i18n';
@@ -24,6 +31,7 @@ import type { OrderTrackingBundle } from '../../services/repositories/interfaces
 import {
   DeliveryMethod,
   OrderChannel,
+  OrderPaymentStatus,
   PaymentProviderCode,
   Role,
   type CustomerAddress,
@@ -33,7 +41,6 @@ import {
 } from '../../shared/types/domain';
 import { EmptyState, ProductImageFrame } from '../../shared/ui/Primitives';
 import { useCart } from '../cart/CartContext';
-import { useToast } from '../../shared/ui/ToastProvider';
 import {
   getPaymentChannelOption,
   normalizeBdPhone,
@@ -47,6 +54,22 @@ import { PaymentGatewaySimulator } from './PaymentGatewaySimulator';
 interface CheckoutViewProps {
   onBackToShop: () => void;
   onTrackOrder: (orderNumber: string, phone: string) => void;
+}
+
+function formatOrderTimestamp(iso: string, locale: 'en' | 'bn'): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  try {
+    return new Intl.DateTimeFormat(locale === 'bn' ? 'bn-BD' : 'en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(date);
+  } catch {
+    return date.toLocaleString();
+  }
 }
 
 function makeUuid(): string {
@@ -63,7 +86,6 @@ function makeUuid(): string {
 
 export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) {
   const { locale, dict, formatPrice, formatCount } = useI18n();
-  const { toast } = useToast();
   const { session } = useAuth();
   const {
     items,
@@ -156,57 +178,69 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
   const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
   const [confirmedBundle, setConfirmedBundle] = useState<OrderTrackingBundle | null>(null);
   const [gatewayResult, setGatewayResult] = useState<'fail' | 'cancel' | 'pending' | null>(null);
+  const [verifyingPayment, setVerifyingPayment] = useState(false);
+  const [paymentResultFailed, setPaymentResultFailed] = useState(false);
+  const paymentRedirectHandledRef = useRef(false);
 
+  // Handles the browser landing back from the payment gateway:
+  //   /checkout?payment=fail | cancel | pending
+  //   /checkout?payment=success&resultToken=<signed one-time token>
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (paymentRedirectHandledRef.current || typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const payment = params.get('payment');
-    const orderId = params.get('orderId');
-    const resultToken = params.get('resultToken');
     if (!payment) return;
+    paymentRedirectHandledRef.current = true;
+
+    const cleanPaymentUrl = () => {
+      window.history.replaceState({}, '', window.location.pathname);
+    };
 
     if (payment === 'fail' || payment === 'cancel' || payment === 'pending') {
+      cleanPaymentUrl();
       setGatewayResult(payment);
-      toast(payment === 'fail' ? 'Payment failed' : payment === 'cancel' ? 'Payment cancelled' : 'Payment is pending confirmation', payment === 'pending' ? 'info' : 'error');
+      return;
+    }
+    if (payment !== 'success') return;
+
+    const resultToken = params.get('resultToken');
+    if (!resultToken) {
+      setPaymentResultFailed(true);
       return;
     }
 
-    if (payment === 'success' && resultToken) {
-      let alive = true;
-      // Gateway callbacks do not carry the customer JWT. Use the narrowly
-      // scoped endpoint that only returns already-paid orders, even when a
-      // stale/different customer session exists in the browser.
-      const loadOrder = fetch(
-        `${
-          (typeof import.meta !== 'undefined' &&
-            (import.meta as unknown as { env?: Record<string, string> }).env
-              ?.VITE_API_BASE_URL) ||
-          '/api/v1'
-        }/orders/payment-result?token=${encodeURIComponent(resultToken)}`,
-      ).then((r) => (r.ok ? (r.json() as Promise<Order>) : null));
+    let alive = true;
+    setVerifyingPayment(true);
+    // Gateway callbacks do not carry the customer JWT. Use the narrowly scoped
+    // public endpoint that only returns already-paid orders, and run the raw
+    // backend payload through the repository mapper so the domain `Order`
+    // shape (camelCase items, lowercase enums, address fields) is consistent.
+    void repositories.orders
+      .getPaymentResult(resultToken)
+      .then((order) => {
+        if (!alive) return;
+        if (!order) {
+          // Keep resultToken in the URL so "Try Again" can reload and re-verify.
+          setPaymentResultFailed(true);
+          return;
+        }
+        saveGuestOrderEntry(order);
+        clearCart();
+        cleanPaymentUrl();
+        setConfirmedOrder({ order, attempt: null });
+      })
+      .catch(() => {
+        if (!alive) return;
+        setPaymentResultFailed(true);
+      })
+      .finally(() => {
+        if (alive) setVerifyingPayment(false);
+      });
 
-      void loadOrder
-        .then((order) => {
-          if (!alive || !order) return;
-          saveGuestOrderEntry(order);
-          clearCart();
-          setConfirmedOrder({ order, attempt: null });
-        })
-        .catch(() => {
-          if (!alive) return;
-          setSubmitError('Payment succeeded, but we could not load your order details. Please check Track Order.');
-        });
-      return () => {
-        alive = false;
-      };
-    } else if (payment === 'fail') {
-      setSubmitError('Payment failed. Please try again or choose Cash on Delivery.');
-    } else if (payment === 'cancel') {
-      setSubmitError('Payment was cancelled. You can retry or choose another payment method.');
-    } else if (payment === 'pending') {
-      setSubmitError('Payment is pending verification. Please check Track Order shortly.');
-    }
-  }, [session, clearCart]);
+    return () => {
+      alive = false;
+    };
+  }, [clearCart]);
 
   const currentDivObj = useMemo(
     () => BD_DIVISIONS.find((d) => d.name === division) ?? BD_DIVISIONS[0],
@@ -411,7 +445,8 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
   }, [confirmedOrderId, confirmedOrderNumber, confirmedOrderPhone, session]);
 
   if (confirmedOrder) {
-    const orderOutletId = confirmedOrder.order.outletId;
+    const order = confirmedOrder.order;
+    const orderOutletId = order.outletId;
     const outlet: Outlet =
       confirmedBundle?.outlet ??
       outlets.find((o) => o.id === orderOutletId) ??
@@ -432,128 +467,347 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
     const attempts =
       confirmedBundle?.attempts ??
       (confirmedOrder.attempt ? [confirmedOrder.attempt] : []);
+    const trxId =
+      attempts.find((attempt) => attempt.trxId)?.trxId ?? confirmedOrder.attempt?.trxId ?? null;
+    const isCod = order.paymentMethod === PaymentProviderCode.Cod;
+    const isPaid = order.paymentStatus === OrderPaymentStatus.Paid;
+    const heroIsSuccess =
+      isPaid || isCod || order.paymentStatus === OrderPaymentStatus.PendingPayment;
+    const paymentMethodLabel = isCod
+      ? dict.checkout.codTitle
+      : order.paymentMethod === PaymentProviderCode.Bkash
+        ? dict.checkout.bkashTitle
+        : dict.checkout.sslTitle;
+    const statusBadge =
+      order.paymentStatus === OrderPaymentStatus.Paid
+        ? { label: dict.payment.paidBadge, className: 'border-success-line bg-success-soft text-success' }
+        : order.paymentStatus === OrderPaymentStatus.CodPending
+          ? { label: dict.payment.codBadge, className: 'border-warning-line bg-warning-soft text-warning' }
+          : order.paymentStatus === OrderPaymentStatus.PendingPayment
+            ? { label: dict.payment.pendingBadge, className: 'border-warning-line bg-warning-soft text-warning' }
+            : order.paymentStatus === OrderPaymentStatus.PaymentFailed
+              ? { label: dict.payment.failedBadge, className: 'border-error-line bg-error-soft text-error' }
+              : order.paymentStatus === OrderPaymentStatus.Cancelled
+                ? { label: dict.payment.cancelledBadge, className: 'border-error-line bg-error-soft text-error' }
+                : order.paymentStatus === OrderPaymentStatus.Refunded
+                  ? { label: dict.payment.refundedBadge, className: 'border-info-line bg-info-soft text-info' }
+                  : { label: dict.payment.expiredBadge, className: 'border-line bg-surface text-secondary' };
+    const heroEyebrow = isPaid
+      ? dict.payment.paidEyebrow
+      : isCod
+        ? dict.payment.codEyebrow
+        : dict.payment.resultEyebrow;
+    const totalUnits = order.items.reduce((sum, item) => sum + item.qty, 0);
+    const firstStep = isPaid
+      ? { title: dict.payment.nextStepPaidTitle, body: dict.payment.nextStepPaidBody }
+      : isCod
+        ? {
+            title: dict.payment.nextStepCodTitle,
+            body: dict.payment.nextStepCodBody.replace(
+              '{amount}',
+              formatPrice(order.grandTotalPoisha),
+            ),
+          }
+        : { title: dict.payment.nextStepPendingTitle, body: dict.payment.nextStepPendingBody };
+    const isPickup = order.deliveryMethod === DeliveryMethod.OutletPickup;
+    const pickupOutletName = locale === 'bn' ? outlet.nameBn : outlet.nameEn;
+    const streetAddress = (isPickup
+      ? [dict.checkout.outletPickup, pickupOutletName, outlet.address]
+      : [
+          order.shippingAddress.streetLine,
+          order.shippingAddress.upazila,
+          order.shippingAddress.district,
+          order.shippingAddress.division,
+        ]
+    )
+      .filter(Boolean)
+      .join(', ');
+    const displayInvoiceNumber =
+      invoice?.invoiceNumber ?? `${outlet.invoicePrefix}-PROFORMA-${order.orderNumber}`;
 
     return (
-      <div className="max-w-2xl mx-auto space-y-6">
-        <div className="bg-white border border-emerald-200 rounded-2xl p-6 sm:p-8 space-y-5 shadow-sm">
-          <div className="flex items-start gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 shrink-0"><CheckCircle2 className="w-7 h-7 text-emerald-700" /></div>
-            <div className="space-y-1">
-              <h1 className="text-2xl font-semibold text-stone-900">
-                {dict.payment.confirmedTitle}
-              </h1>
-              <p className="text-sm text-stone-600">{dict.payment.confirmedSubtitle}</p>
+      <div className="mx-auto max-w-3xl space-y-5">
+        <section className="overflow-hidden rounded-2xl border border-line bg-canvas shadow-[0_28px_70px_-40px_rgba(36,36,36,0.35)]">
+          {/* Hero */}
+          <div
+            className={`border-b px-6 py-7 sm:px-8 ${
+              heroIsSuccess
+                ? 'border-success-line bg-success-soft'
+                : 'border-warning-line bg-warning-soft'
+            }`}
+          >
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+              <span
+                className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full border bg-canvas ${
+                  heroIsSuccess
+                    ? 'border-success-line text-success'
+                    : 'border-warning-line text-warning'
+                }`}
+              >
+                {heroIsSuccess ? (
+                  <CheckCircle2 className="h-7 w-7" aria-hidden="true" />
+                ) : (
+                  <Clock className="h-7 w-7" aria-hidden="true" />
+                )}
+              </span>
+              <div className="min-w-0 space-y-1.5">
+                <p
+                  className={`storefront-eyebrow ${
+                    heroIsSuccess ? 'text-success' : 'text-warning'
+                  }`}
+                >
+                  {heroEyebrow}
+                </p>
+                <h1 className="font-display text-2xl font-semibold leading-tight text-primary sm:text-[1.75rem]">
+                  {dict.payment.confirmedTitle}
+                </h1>
+                <p className="max-w-xl text-sm leading-relaxed text-secondary">
+                  {dict.payment.confirmedSubtitle}
+                </p>
+              </div>
             </div>
           </div>
 
-          <dl className="grid gap-4 sm:grid-cols-2 bg-stone-50 border border-stone-200 rounded-lg p-4 text-xs">
-            <div>
-              <dt className="text-stone-500">{dict.payment.orderNumber}</dt>
-              <dd className="font-mono font-semibold text-stone-900 mt-0.5">
-                {confirmedOrder.order.orderNumber}
-              </dd>
+          <div className="space-y-6 px-6 py-6 sm:px-8">
+            {/* Snapshot bar */}
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-line bg-surface px-4 py-3.5">
+              <div className="min-w-0">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted">
+                  {dict.payment.orderNumber}
+                </p>
+                <p className="mt-0.5 font-mono text-sm font-semibold text-primary">
+                  {order.orderNumber}
+                </p>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${statusBadge.className}`}
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
+                {statusBadge.label}
+              </span>
+              <div className="text-left sm:text-right">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted">
+                  {isPaid
+                    ? dict.payment.amountPaid
+                    : isCod
+                      ? dict.payment.amountDue
+                      : dict.cart.grandTotal}
+                </p>
+                <p className="mt-0.5 text-lg font-bold tabular-nums text-primary">
+                  {formatPrice(order.grandTotalPoisha)}
+                </p>
+              </div>
             </div>
-            <div>
-              <dt className="text-stone-500">{dict.payment.invoiceNumber}</dt>
-              <dd className="font-mono font-semibold text-stone-900 mt-0.5">
-                {invoice?.invoiceNumber ?? 'Pending'}
-              </dd>
+
+            {/* Details */}
+            <div className="space-y-3">
+              <h2 className="font-sans text-sm font-semibold text-primary">{dict.payment.detailsTitle}</h2>
+              <dl className="grid gap-x-6 gap-y-4 rounded-xl border border-line bg-canvas p-4 text-xs sm:grid-cols-2">
+                <div>
+                  <dt className="text-muted">{dict.payment.invoiceNumber}</dt>
+                  <dd className="mt-0.5 font-mono font-semibold text-primary">
+                    {displayInvoiceNumber}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted">{dict.checkout.paymentMethod}</dt>
+                  <dd className="mt-0.5 font-semibold text-primary">{paymentMethodLabel}</dd>
+                </div>
+                {trxId && (
+                  <div>
+                    <dt className="text-muted">{dict.payment.trxId}</dt>
+                    <dd className="mt-0.5 break-all font-mono font-semibold text-success">
+                      {trxId}
+                    </dd>
+                  </div>
+                )}
+                <div>
+                  <dt className="text-muted">{dict.payment.placedOn}</dt>
+                  <dd className="mt-0.5 font-medium text-primary">
+                    {formatOrderTimestamp(order.createdAt, locale)}
+                  </dd>
+                </div>
+              </dl>
             </div>
-            <div>
-              <dt className="text-stone-500">{dict.checkout.paymentMethod}</dt>
-              <dd className="font-semibold text-stone-900 mt-0.5">
-                {locale === 'bn'
-                  ? selectedChannelOption.titleBn
-                  : selectedChannelOption.titleEn}{' '}
-                · {confirmedOrder.order.paymentStatus}
-              </dd>
+
+            {/* Items + payment summary */}
+            <div className="grid gap-6 lg:grid-cols-5">
+              <div className="space-y-3 lg:col-span-3">
+                <h2 className="font-sans text-sm font-semibold text-primary">
+                  {dict.checkout.orderSummary} ({formatCount(totalUnits)})
+                </h2>
+                <ul className="divide-y divide-line rounded-xl border border-line bg-canvas">
+                  {order.items.map((item) => (
+                    <li
+                      key={item.id}
+                      className="flex items-start justify-between gap-3 px-4 py-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium text-primary">{item.productName}</p>
+                        <p className="mt-0.5 text-[11px] text-secondary">
+                          {item.colorName} · {item.size} · ×{formatCount(item.qty)}
+                        </p>
+                      </div>
+                      <span className="shrink-0 font-semibold tabular-nums text-primary">
+                        {formatPrice(item.lineTotalPoisha)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="space-y-3 lg:col-span-2">
+                <h2 className="font-sans text-sm font-semibold text-primary">
+                  {dict.payment.paymentSummaryTitle}
+                </h2>
+                <dl className="space-y-2 rounded-xl border border-line bg-surface p-4 text-xs tabular-nums">
+                  <div className="flex justify-between text-secondary">
+                    <dt>{dict.cart.subtotal}</dt>
+                    <dd>{formatPrice(order.subtotalPoisha)}</dd>
+                  </div>
+                  {order.discountPoisha > 0 && (
+                    <div className="flex justify-between font-medium text-success">
+                      <dt>
+                        {dict.cart.discount}
+                        {order.couponCode ? ` (${order.couponCode})` : ''}
+                      </dt>
+                      <dd>-{formatPrice(order.discountPoisha)}</dd>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-secondary">
+                    <dt>{dict.cart.vat}</dt>
+                    <dd>{formatPrice(order.vatPoisha)}</dd>
+                  </div>
+                  <div className="flex justify-between text-secondary">
+                    <dt>{dict.cart.deliveryFee}</dt>
+                    <dd>
+                      {order.deliveryFeePoisha === 0
+                        ? dict.cart.freeDelivery
+                        : formatPrice(order.deliveryFeePoisha)}
+                    </dd>
+                  </div>
+                  <div
+                    className={`mt-2 flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-sm font-bold ${
+                      isPaid
+                        ? 'border-success-line bg-success-soft text-success'
+                        : 'border-line bg-canvas text-primary'
+                    }`}
+                  >
+                    <dt>
+                      {isPaid
+                        ? dict.payment.amountPaid
+                        : isCod
+                          ? dict.payment.amountDue
+                          : dict.cart.grandTotal}
+                    </dt>
+                    <dd>{formatPrice(order.grandTotalPoisha)}</dd>
+                  </div>
+                </dl>
+              </div>
             </div>
-            {confirmedOrder.attempt?.trxId && (
-              <div>
-                <dt className="text-stone-500">{dict.payment.trxId}</dt>
-                <dd className="font-mono font-semibold text-teal-700 mt-0.5">
-                  {confirmedOrder.attempt.trxId}
-                </dd>
+
+            {/* Delivery */}
+            <div className="space-y-3">
+              <h2 className="font-sans text-sm font-semibold text-primary">
+                {dict.payment.deliveryDetailsTitle}
+              </h2>
+              <div className="flex items-start gap-3 rounded-xl border border-line bg-canvas p-4 text-xs">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface text-wine">
+                  {isPickup ? (
+                    <MapPin className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Truck className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </span>
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm font-semibold text-primary">
+                    {isPickup ? dict.checkout.outletPickup : dict.checkout.homeDelivery}
+                  </p>
+                  <p className="leading-relaxed text-secondary">
+                    {streetAddress}
+                  </p>
+                  <p className="text-secondary">
+                    {order.shippingAddress.recipientName} ·{' '}
+                    <span className="font-mono">{order.shippingAddress.phone}</span>
+                  </p>
+                  {order.deliveryNotes && (
+                    <p className="italic text-secondary">“{order.deliveryNotes}”</p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Next steps */}
+            <div className="space-y-3">
+              <h2 className="font-sans text-sm font-semibold text-primary">{dict.payment.nextStepsTitle}</h2>
+              <ol className="grid gap-3 sm:grid-cols-3">
+                <li className="space-y-1.5 rounded-xl border border-line bg-surface p-4">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full border border-success-line bg-canvas text-success">
+                    <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  </span>
+                  <p className="text-xs font-semibold text-primary">{firstStep.title}</p>
+                  <p className="text-[11px] leading-relaxed text-secondary">{firstStep.body}</p>
+                </li>
+                <li className="space-y-1.5 rounded-xl border border-line bg-surface p-4">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-canvas text-wine">
+                    <Package className="h-3.5 w-3.5" aria-hidden="true" />
+                  </span>
+                  <p className="text-xs font-semibold text-primary">
+                    {dict.payment.nextStepPackTitle}
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-secondary">
+                    {dict.payment.nextStepPackBody}
+                  </p>
+                </li>
+                <li className="space-y-1.5 rounded-xl border border-line bg-surface p-4">
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full border border-line bg-canvas text-wine">
+                    <Truck className="h-3.5 w-3.5" aria-hidden="true" />
+                  </span>
+                  <p className="text-xs font-semibold text-primary">
+                    {dict.payment.nextStep3Title}
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-secondary">
+                    {dict.payment.nextStep3Body}
+                  </p>
+                </li>
+              </ol>
+            </div>
+
+            {!isCod && (
+              <div className="flex items-start gap-2.5 rounded-lg border border-warning-line bg-warning-soft px-3.5 py-2.5 text-[11px] leading-relaxed text-warning">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{dict.payment.sandboxBadge}</span>
               </div>
             )}
-            <div>
-              <dt className="text-stone-500">{dict.checkout.deliveryMethod}</dt>
-              <dd className="font-semibold text-stone-900 mt-0.5">
-                {confirmedOrder.order.deliveryMethod === DeliveryMethod.OutletPickup
-                  ? `${dict.checkout.outletPickup} · ${locale === 'bn' ? outlet.nameBn : outlet.nameEn}`
-                  : `${confirmedOrder.order.shippingAddress.streetLine}, ${confirmedOrder.order.shippingAddress.upazila}, ${confirmedOrder.order.shippingAddress.district}`}
-              </dd>
+
+            {/* Actions */}
+            <div className="flex flex-wrap items-center gap-2.5 border-t border-line pt-5">
+              <button
+                type="button"
+                onClick={() => setInvoiceModalOpen(true)}
+                className="btn btn-primary"
+              >
+                <FileText className="h-4 w-4" aria-hidden="true" />
+                {dict.actions.viewInvoice}
+              </button>
+              <button
+                type="button"
+                onClick={() => onTrackOrder(order.orderNumber, order.shippingAddress.phone)}
+                className="btn btn-secondary"
+              >
+                {dict.actions.trackOrderBtn}
+              </button>
+              <button type="button" onClick={onBackToShop} className="btn btn-ghost">
+                {dict.actions.continueShopping}
+              </button>
             </div>
-            <div>
-              <dt className="text-stone-500">{dict.cart.grandTotal}</dt>
-              <dd className="text-base font-bold text-stone-900 tabular-nums mt-0.5">
-                {formatPrice(confirmedOrder.order.grandTotalPoisha)}
-              </dd>
-            </div>
-          </dl>
-
-          <div className="border-t border-stone-200 pt-4 space-y-2">
-            <h2 className="text-xs font-semibold text-stone-900">
-              {dict.checkout.orderSummary} ({formatCount(confirmedOrder.order.items.reduce((s, i) => s + i.qty, 0))})
-            </h2>
-            <ul className="divide-y divide-stone-100 text-xs">
-              {confirmedOrder.order.items.map((item) => (
-                <li key={item.id} className="py-2 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="font-medium text-stone-900">{item.productName}</p>
-                    <p className="text-[11px] text-stone-500">
-                      {item.colorName} · {item.size} · ×{formatCount(item.qty)}
-                    </p>
-                  </div>
-                  <span className="font-semibold tabular-nums text-stone-900">
-                    {formatPrice(item.lineTotalPoisha)}
-                  </span>
-                </li>
-              ))}
-            </ul>
           </div>
-
-          {confirmedOrder.order.paymentMethod !== PaymentProviderCode.Cod && (
-            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-              {dict.payment.sandboxBadge}
-            </p>
-          )}
-
-          <div className="flex flex-wrap gap-3 pt-1">
-            <button
-              type="button"
-              onClick={() => setInvoiceModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg cursor-pointer"
-            >
-              <FileText className="w-4 h-4" />
-              {dict.actions.viewInvoice}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onTrackOrder(
-                  confirmedOrder.order.orderNumber,
-                  confirmedOrder.order.shippingAddress.phone,
-                )
-              }
-              className="px-4 py-2.5 text-xs font-medium text-stone-800 bg-white border border-stone-300 hover:border-stone-400 rounded-lg cursor-pointer"
-            >
-              {dict.actions.trackOrderBtn}
-            </button>
-            <button
-              type="button"
-              onClick={onBackToShop}
-              className="px-4 py-2.5 text-xs font-medium text-stone-600 hover:text-stone-900 cursor-pointer"
-            >
-              {dict.actions.continueShopping}
-            </button>
-          </div>
-        </div>
+        </section>
 
         <OrderInvoiceModal
           open={invoiceModalOpen}
           onClose={() => setInvoiceModalOpen(false)}
-          order={confirmedOrder.order}
+          order={order}
           outlet={outlet}
           invoice={invoice}
           attempts={attempts}
@@ -590,20 +844,205 @@ export function CheckoutView({ onBackToShop, onTrackOrder }: CheckoutViewProps) 
     );
   }
 
+  if (verifyingPayment) {
+    return (
+      <div className="mx-auto max-w-xl py-8">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex flex-col items-center gap-4 rounded-2xl border border-line bg-canvas px-6 py-10 text-center shadow-sm"
+        >
+          <span className="flex h-14 w-14 items-center justify-center rounded-full border border-info-line bg-info-soft text-info">
+            <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+          </span>
+          <div className="space-y-1.5">
+            <h1 className="font-display text-2xl font-semibold text-primary">
+              {dict.payment.verifyingTitle}
+            </h1>
+            <p className="mx-auto max-w-sm text-sm leading-relaxed text-secondary">
+              {dict.payment.verifyingBody}
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (paymentResultFailed) {
+    return (
+      <div className="mx-auto max-w-2xl py-2">
+        <section className="overflow-hidden rounded-2xl border border-line bg-canvas shadow-[0_28px_70px_-40px_rgba(36,36,36,0.35)]">
+          <div className="border-b border-warning-line bg-warning-soft px-6 py-8 text-center sm:px-10">
+            <span className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-warning-line bg-canvas text-warning">
+              <AlertCircle className="h-8 w-8" aria-hidden="true" />
+            </span>
+            <p className="storefront-eyebrow mt-4 text-warning">{dict.payment.resultEyebrow}</p>
+            <h1 className="mt-1.5 font-display text-2xl font-semibold text-primary sm:text-3xl">
+              {dict.payment.verifyErrorTitle}
+            </h1>
+            <p className="mx-auto mt-2.5 max-w-lg text-sm leading-relaxed text-ink-soft">
+              {dict.payment.verifyErrorBody}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 px-6 py-6 sm:px-10">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="btn btn-primary"
+            >
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              {dict.actions.retry}
+            </button>
+            <button
+              type="button"
+              onClick={() => onTrackOrder('', '')}
+              className="btn btn-secondary"
+            >
+              {dict.actions.trackOrderBtn}
+            </button>
+            <button type="button" onClick={onBackToShop} className="btn btn-ghost">
+              {dict.actions.backToShop}
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   if (gatewayResult) {
-    const title = gatewayResult === 'fail' ? 'Payment failed' : gatewayResult === 'cancel' ? 'Payment cancelled' : 'Payment pending';
-    const message = gatewayResult === 'fail'
-      ? 'SSLCommerz could not complete this payment. Your stock reservation has not been charged.'
-      : gatewayResult === 'cancel'
-        ? 'You cancelled the payment. You can return to your bag and try again.'
-        : 'We are still waiting for payment confirmation. Please check your order status shortly.';
-    const failed = gatewayResult === 'fail';
-    return <div className={`max-w-xl mx-auto mt-12 rounded-2xl border bg-white p-8 text-center shadow-sm ${failed ? 'border-rose-200' : 'border-amber-200'}`}>
-      <div className={`mx-auto flex h-16 w-16 items-center justify-center rounded-full text-3xl ${failed ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-700'}`}>{failed ? '×' : '!'}</div>
-      <h1 className="mt-5 text-2xl font-semibold text-stone-900">{title}</h1>
-      <p className="mt-3 text-sm leading-6 text-stone-600">{message}</p>
-      <button type="button" onClick={() => { setGatewayResult(null); window.history.replaceState({}, '', '/checkout'); }} className="mt-6 rounded-lg bg-stone-900 px-5 py-3 text-sm font-semibold text-white">Return to checkout</button>
-    </div>;
+    const canReturnToCheckout = items.length > 0;
+    const tone =
+      gatewayResult === 'fail'
+        ? {
+            band: 'border-error-line bg-error-soft',
+            ring: 'border-error-line bg-canvas text-error',
+            eyebrow: 'text-error',
+            dot: 'bg-error',
+          }
+        : {
+            band: 'border-warning-line bg-warning-soft',
+            ring: 'border-warning-line bg-canvas text-warning',
+            eyebrow: 'text-warning',
+            dot: 'bg-warning',
+          };
+    const ResultIcon = gatewayResult === 'fail' ? XCircle : gatewayResult === 'cancel' ? Ban : Clock;
+    const title =
+      gatewayResult === 'fail'
+        ? dict.payment.failTitle
+        : gatewayResult === 'cancel'
+          ? dict.payment.cancelTitle
+          : dict.payment.pendingTitle;
+    const body =
+      gatewayResult === 'fail'
+        ? dict.payment.failBody
+        : gatewayResult === 'cancel'
+          ? dict.payment.cancelBody
+          : dict.payment.pendingBody;
+    const guidanceTitle =
+      gatewayResult === 'pending'
+        ? dict.payment.pendingGuidanceTitle
+        : dict.payment.guidanceTitle;
+    const tips =
+      gatewayResult === 'fail'
+        ? [dict.payment.failTip1, dict.payment.failTip2, dict.payment.failTip3]
+        : gatewayResult === 'cancel'
+          ? [dict.payment.cancelTip1, dict.payment.cancelTip2]
+          : [dict.payment.pendingTip1, dict.payment.pendingTip2, dict.payment.pendingTip3];
+
+    const backToCheckout = () => {
+      setGatewayResult(null);
+      if (typeof window !== 'undefined') {
+        window.history.replaceState({}, '', '/checkout');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+
+    let primaryLabel: string;
+    let onPrimary: () => void;
+    if (gatewayResult === 'pending') {
+      primaryLabel = dict.actions.trackOrderBtn;
+      onPrimary = () => onTrackOrder('', '');
+    } else if (canReturnToCheckout) {
+      primaryLabel =
+        gatewayResult === 'fail' ? dict.payment.failTryAgain : dict.payment.cancelBackCheckout;
+      onPrimary = backToCheckout;
+    } else {
+      primaryLabel = dict.actions.backToShop;
+      onPrimary = onBackToShop;
+    }
+
+    return (
+      <div className="mx-auto max-w-2xl space-y-4 py-2">
+        <section className="overflow-hidden rounded-2xl border border-line bg-canvas shadow-[0_28px_70px_-40px_rgba(36,36,36,0.35)]">
+          <div className={`border-b px-6 py-8 text-center sm:px-10 ${tone.band}`}>
+            <span
+              className={`mx-auto flex h-16 w-16 items-center justify-center rounded-full border ${tone.ring}`}
+            >
+              <ResultIcon className="h-8 w-8" aria-hidden="true" />
+            </span>
+            <p className={`storefront-eyebrow mt-4 ${tone.eyebrow}`}>
+              {dict.payment.resultEyebrow}
+            </p>
+            <h1 className="mt-1.5 font-display text-2xl font-semibold text-primary sm:text-3xl">
+              {title}
+            </h1>
+            <p className="mx-auto mt-2.5 max-w-lg text-sm leading-relaxed text-ink-soft">{body}</p>
+          </div>
+          <div className="space-y-5 px-6 py-6 sm:px-10">
+            <div className="rounded-xl border border-line bg-surface p-4">
+              <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-secondary">
+                {guidanceTitle}
+              </h2>
+              <ul className="mt-3 space-y-2.5">
+                {tips.map((tip) => (
+                  <li
+                    key={tip}
+                    className="flex items-start gap-2.5 text-xs leading-relaxed text-ink-soft"
+                  >
+                    <span
+                      className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${tone.dot}`}
+                      aria-hidden="true"
+                    />
+                    <span>{tip}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button type="button" onClick={onPrimary} className="btn btn-primary">
+                {gatewayResult === 'fail' && canReturnToCheckout && (
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                )}
+                {primaryLabel}
+              </button>
+              {gatewayResult === 'pending' ? (
+                <button type="button" onClick={onBackToShop} className="btn btn-secondary">
+                  {dict.actions.backToShop}
+                </button>
+              ) : (
+                <>
+                  {canReturnToCheckout && (
+                    <button type="button" onClick={onBackToShop} className="btn btn-secondary">
+                      {dict.actions.backToShop}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onTrackOrder('', '')}
+                    className="btn btn-ghost"
+                  >
+                    {dict.actions.trackOrderBtn}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </section>
+        <p className="mx-auto max-w-xl text-center text-xs leading-relaxed text-secondary">
+          {dict.payment.helpHint}
+        </p>
+      </div>
+    );
   }
 
   if (items.length === 0) {

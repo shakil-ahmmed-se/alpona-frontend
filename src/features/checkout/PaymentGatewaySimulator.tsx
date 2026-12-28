@@ -4,7 +4,14 @@
  */
 
 import { useEffect, useState } from 'react';
-import { AlertCircle, Clock, CreditCard, RefreshCw, ShieldCheck } from 'lucide-react';
+import {
+  AlertCircle,
+  Clock,
+  CreditCard,
+  RefreshCw,
+  ShieldCheck,
+  XCircle,
+} from 'lucide-react';
 import { useI18n } from '../../app/i18n';
 import type { SimulatedGatewayOutcome } from '../payments/stateMachine';
 import { repositories } from '../../services/repositories';
@@ -238,32 +245,37 @@ export function PaymentGatewaySimulator({
         )}
 
         {isFailed ? (
-          <div className="space-y-4 bg-rose-50 border border-rose-200 rounded-lg p-4">
-            <div className="space-y-1">
-              <h3 className="text-sm font-semibold text-rose-900">{dict.payment.failedTitle}</h3>
-              <p className="text-xs text-rose-800">{dict.payment.failedBody}</p>
-              {currentAttempt.failureReason && (
-                <p className="text-[11px] font-mono text-rose-700 pt-1">
-                  {currentAttempt.failureReason}
-                </p>
-              )}
+          <div role="alert" className="space-y-4 rounded-xl border border-error-line bg-error-soft p-4">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-error-line bg-canvas text-error">
+                <XCircle className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div className="min-w-0 space-y-1">
+                <h3 className="text-sm font-semibold text-error">{dict.payment.failedTitle}</h3>
+                <p className="text-xs leading-relaxed text-ink-soft">{dict.payment.failedBody}</p>
+                {currentAttempt.failureReason && (
+                  <p className="inline-flex rounded-md border border-error-line bg-canvas px-2 py-1 font-mono text-[11px] text-error">
+                    {currentAttempt.failureReason}
+                  </p>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap gap-2.5">
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleRetry()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg cursor-pointer"
+                className="btn btn-primary btn-sm"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 {dict.actions.retryPayment}
               </button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleSwitchCod()}
-                className="px-4 py-2 text-xs font-medium text-stone-800 bg-white border border-stone-300 hover:border-stone-400 disabled:opacity-50 rounded-lg cursor-pointer"
+                className="btn btn-secondary btn-sm"
               >
                 {dict.actions.switchToCod}
               </button>

@@ -62,6 +62,7 @@ import type {
   OrderFilterParams,
   OrderRepository,
   OrderTrackingBundle,
+  OtpSendResult,
   PlatformSettings,
   ProductDetailAggregate,
   ProductFilterParams,
@@ -910,6 +911,24 @@ export class HttpAuthRepository implements AuthRepository {
     mockDbStore.saveSession(auth);
     return auth;
   }
+
+  async sendOtp(phone: string): Promise<OtpSendResult> {
+    return requestJson<OtpSendResult>('/auth/otp/send', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    });
+  }
+
+  async verifyOtp(phone: string, code: string): Promise<AuthContext> {
+    const result = await requestJson<{ accessToken: string; user: any }>('/auth/otp/verify', {
+      method: 'POST',
+      body: JSON.stringify({ phone, code }),
+    });
+    const auth = buildAuthContext(result.accessToken, mapBackendUser(result.user));
+    mockDbStore.saveSession(auth);
+    return auth;
+  }
+
   async getSession(): Promise<AuthContext | null> {
     const stored = mockDbStore.loadSession();
     if (!stored) return null;
@@ -1323,6 +1342,17 @@ export class HttpOrderRepository implements OrderRepository {
     const order = await this.getById({} as AuthContext, orderId);
     if (!order) throw new Error('Order not found after retrying payment');
     return { order, attempt: result?.id ? mapBackendPaymentAttempt(result) : null };
+  }
+
+  async getPaymentResult(token: string): Promise<Order | null> {
+    try {
+      const raw = await requestJson<any>(
+        `/orders/payment-result?token=${encodeURIComponent(token)}`,
+      );
+      return raw?.id ? mapBackendOrder(raw, raw.items) : null;
+    } catch {
+      return null;
+    }
   }
 
   async trackByOrderNumber(orderNumber: string, phone: string): Promise<OrderTrackingBundle | null> {

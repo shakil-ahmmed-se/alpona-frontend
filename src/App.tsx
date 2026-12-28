@@ -17,10 +17,12 @@ import {
 import { AuthProvider, useAuth } from './app/authContext';
 import { I18nProvider, useI18n } from './app/i18n';
 import {
+  isLegacyOAuthHash,
   parseLocationToRoute,
   type ResolvedAppRoute,
   type SupportPageSlug,
 } from './features/auth-rbac/authHelpers';
+import { FacebookBrandIcon } from './features/auth-rbac/BrandIcons';
 import { CartProvider, useCart } from './features/cart/CartContext';
 import { CartDrawer } from './features/cart/CartDrawer';
 import {
@@ -46,6 +48,7 @@ import { useEscapeKey } from './shared/hooks/useEscapeKey';
 import { Role, type Category, type Product } from './shared/types/domain';
 import { AppErrorBoundary } from './shared/ui/AppErrorBoundary';
 import { ProductImageFrame } from './shared/ui/Primitives';
+import { ToastProvider, useToast } from './shared/ui/ToastProvider';
 
 const BackOfficeShell = lazy(() =>
   import('./app/BackOfficeShell').then((m) => ({ default: m.BackOfficeShell })),
@@ -162,12 +165,42 @@ function AppShell() {
   const headerRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const { session } = useAuth();
+  const { session, loading: authLoading } = useAuth();
   const { locale, dict, toggleLocale, formatCount, formatPrice } = useI18n();
   const { totalUnits, setDrawerOpen, lastRemoved, undoRemove, dismissUndo } = useCart();
   const { wishlistIds } = useWishlist();
+  const { toast } = useToast();
 
   const isStaff = Boolean(session && session.user.role !== Role.Customer);
+  const legacyHashHandledRef = useRef(false);
+  const [legacyHashWelcomePending, setLegacyHashWelcomePending] = useState(false);
+
+  // Facebook appends the legacy `#_=_` fragment to its OAuth redirect. When the
+  // browser lands on the SPA root with only that fragment, strip it so the URL
+  // stays clean and show a one-time welcome confirmation once the session loads.
+  useEffect(() => {
+    if (legacyHashHandledRef.current || typeof window === 'undefined') return;
+    legacyHashHandledRef.current = true;
+    if (!isLegacyOAuthHash(window.location.hash)) return;
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}${window.location.search}`,
+    );
+    setLegacyHashWelcomePending(true);
+  }, []);
+
+  useEffect(() => {
+    if (!legacyHashWelcomePending || authLoading) return;
+    setLegacyHashWelcomePending(false);
+    if (!session) return;
+    toast({
+      tone: 'success',
+      title: dict.auth.facebookSuccessTitle,
+      description: dict.auth.welcomeBack.replace('{name}', session.user.name),
+      icon: <FacebookBrandIcon className="h-4 w-4" />,
+    });
+  }, [authLoading, dict.auth, legacyHashWelcomePending, session, toast]);
 
   // ---- Escape + outside click + scroll state -------------------------------
   const closeHeaderOverlays = useCallback(() => {
@@ -297,10 +330,22 @@ function AppShell() {
     if (typeof window === 'undefined') return;
     const url = new URL(window.location.href);
     url.pathname = '/';
-    url.searchParams.delete('product');
-    url.searchParams.delete('color');
-    url.searchParams.delete('size');
-    url.searchParams.delete('page');
+    for (const key of [
+      'product',
+      'color',
+      'size',
+      'page',
+      'payment',
+      'orderId',
+      'resultToken',
+      'google_code',
+      'google_error',
+      'facebook_code',
+      'facebook_error',
+    ]) {
+      url.searchParams.delete(key);
+    }
+    if (isLegacyOAuthHash(url.hash)) url.hash = '';
     window.history.replaceState({}, '', url.toString());
   }, []);
 
@@ -1588,13 +1633,15 @@ function AppShell() {
 export default function App() {
   return (
     <I18nProvider>
-      <AuthProvider>
-        <WishlistProvider>
-          <CartProvider>
-            <AppShell />
-          </CartProvider>
-        </WishlistProvider>
-      </AuthProvider>
+      <ToastProvider>
+        <AuthProvider>
+          <WishlistProvider>
+            <CartProvider>
+              <AppShell />
+            </CartProvider>
+          </WishlistProvider>
+        </AuthProvider>
+      </ToastProvider>
     </I18nProvider>
   );
 }

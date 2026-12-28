@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Info, Mail, ShieldCheck, Smartphone } from 'lucide-react';
+import { Info, Mail, ShieldCheck, Smartphone, X } from 'lucide-react';
 import { useAuth } from '../../app/authContext';
 import { useI18n } from '../../app/i18n';
 import { mockDbStore } from '../../services/mockDb';
@@ -12,12 +12,14 @@ import { Role } from '../../shared/types/domain';
 import { repositories } from '../../services/repositories';
 import { normalizeBdPhone } from '../checkout/checkoutHelpers';
 import {
-  DEMO_CUSTOMER_EMAIL,
   DEMO_CUSTOMER_PHONE,
   DEMO_OTP_CODE,
+  extractOAuthCallback,
   formatPhoneMasked,
+  isLegacyOAuthHash,
   isValidBdMobile,
   isValidOtpCode,
+  type OAuthProviderId,
 } from './authHelpers';
 import { FacebookBrandIcon, GoogleBrandIcon } from './BrandIcons';
 import { CustomerAccountPanel } from './CustomerAccountPanel';
@@ -39,7 +41,8 @@ const BACKEND_DEMO_CREDENTIALS = [
 ];
 
 export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
-  const { session, login, loginWithGoogleCode, loginWithFacebookCode, logout } = useAuth();
+  const { session, login, loginWithOtp, loginWithGoogleCode, loginWithFacebookCode, logout } =
+    useAuth();
   const { dict } = useI18n();
   const { toast } = useToast();
   const isApiMode = repositories.dataSource === 'api';
@@ -48,18 +51,29 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
   const [tab, setTab] = useState<AuthMethodTab>('otp');
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
   const [phoneInput, setPhoneInput] = useState('');
+  const samplePhone = isApiMode ? '01712345678' : DEMO_CUSTOMER_PHONE;
   const [otpSent, setOtpSent] = useState(false);
+  const [otpDevCode, setOtpDevCode] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [resendSeconds, setResendSeconds] = useState(0);
   const [otpMessage, setOtpMessage] = useState<string | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [socialError, setSocialError] = useState<{
     provider: SocialProvider;
+    title: string;
     message: string;
   } | null>(null);
   const [socialCompleting, setSocialCompleting] = useState<SocialProvider | null>(null);
   const [socialNotice, setSocialNotice] = useState<SocialProvider | null>(null);
   const oauthHandledRef = useRef(false);
+
+  function notifySignedIn(name: string) {
+    toast({
+      tone: 'success',
+      title: dict.auth.signedInTitle,
+      description: dict.auth.welcomeBack.replace('{name}', name),
+    });
+  }
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -72,97 +86,113 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
   // /auth?facebook_code=<one-time code> (or facebook_error=<reason>).
   useEffect(() => {
     if (oauthHandledRef.current || typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    // Facebook may return only the legacy #_=_ marker after a successful
-    // redirect. Remove it and give the customer immediate feedback.
-    if (!params.toString() && window.location.hash === '#_=_' ) {
-      oauthHandledRef.current = true;
-      window.history.replaceState({}, '', window.location.pathname);
-      setSocialNotice('facebook');
-      return;
-    }
-    const provider: SocialProvider | null =
-      params.has('google_code') || params.has('google_error')
-        ? 'google'
-        : params.has('facebook_code') || params.has('facebook_error')
-          ? 'facebook'
-          : null;
-    if (!provider) return;
+    const authCopy = dict.auth;
+    const callback = extractOAuthCallback(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash,
+    );
+    // Facebook can return only the legacy #_=_ marker. Remove it, and if the
+    // visitor is already signed in, confirm that sign-in with a welcome toast.
+    const legacyHashOnly = !callback && isLegacyOAuthHash(window.location.hash);
+    if (!callback && !legacyHashOnly) return;
     oauthHandledRef.current = true;
 
-    const code = params.get(`${provider}_code`);
-    const errorCode = params.get(`${provider}_error`);
-    params.delete('google_code');
-    params.delete('google_error');
-    params.delete('facebook_code');
-    params.delete('facebook_error');
-    const remaining = params.toString();
-    window.history.replaceState(
-      {},
-      '',
-      `${window.location.pathname}${remaining ? `?${remaining}` : ''}`,
-    );
-    // Facebook appends "#_=_"; drop any leftover hash.
-    if (window.location.hash) {
-      window.history.replaceState({}, '', window.location.pathname + (remaining ? `?${remaining}` : ''));
+    if (legacyHashOnly) {
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${window.location.search}`,
+      );
+      if (session) {
+        toast({
+          tone: 'success',
+          title: authCopy.facebookSuccessTitle,
+          description: authCopy.welcomeBack.replace('{name}', session.user.name),
+          icon: <FacebookBrandIcon className="h-4 w-4" />,
+        });
+      }
+      return;
     }
+    if (!callback) return;
 
-    const authCopy = dict.auth;
+    // Strip the one-time code/error params (and legacy #_=_ fragment) before
+    // exchanging the code so a refresh cannot replay it and the URL stays clean.
+    window.history.replaceState({}, '', callback.cleanUrl);
+
+    const provider: OAuthProviderId = callback.provider;
+    const providerErrorTitle =
+      provider === 'google' ? authCopy.googleErrorTitle : authCopy.facebookErrorTitle;
     const resolveErrorMessage = (): string => {
       if (provider === 'google') {
-        return errorCode === 'access_denied'
+        return callback.errorCode === 'access_denied'
           ? authCopy.googleCancelled
-          : errorCode === 'not_configured'
+          : callback.errorCode === 'not_configured'
             ? authCopy.googleNotConfigured
-            : errorCode === 'staff_not_allowed'
+            : callback.errorCode === 'staff_not_allowed'
               ? authCopy.googleStaffNotAllowed
-              : errorCode === 'email_not_verified'
+              : callback.errorCode === 'email_not_verified'
                 ? authCopy.googleEmailNotVerified
                 : authCopy.googleFailed;
       }
-      return errorCode === 'access_denied'
+      return callback.errorCode === 'access_denied'
         ? authCopy.facebookCancelled
-        : errorCode === 'not_configured'
+        : callback.errorCode === 'not_configured'
           ? authCopy.facebookNotConfigured
-          : errorCode === 'staff_not_allowed'
+          : callback.errorCode === 'staff_not_allowed'
             ? authCopy.facebookStaffNotAllowed
-            : errorCode === 'email_unavailable'
+            : callback.errorCode === 'email_unavailable'
               ? authCopy.facebookEmailUnavailable
-              : errorCode === 'account_inactive'
+              : callback.errorCode === 'account_inactive'
                 ? authCopy.facebookAccountInactive
                 : authCopy.facebookFailed;
     };
 
-    if (errorCode) {
-      setSocialError({ provider, message: resolveErrorMessage() });
-      toast(resolveErrorMessage(), 'error');
+    if (callback.errorCode) {
+      setSocialError({
+        provider,
+        title:
+          callback.errorCode === 'access_denied' ? authCopy.cancelledTitle : providerErrorTitle,
+        message: resolveErrorMessage(),
+      });
       setSocialCompleting(null);
       return;
     }
-    if (!code) return;
+    if (!callback.code) return;
 
     setSocialCompleting(provider);
     setSocialError(null);
     const exchange =
-      provider === 'google' ? loginWithGoogleCode(code) : loginWithFacebookCode(code);
+      provider === 'google'
+        ? loginWithGoogleCode(callback.code)
+        : loginWithFacebookCode(callback.code);
     exchange
       .then((next) => {
-        setSocialNotice(provider);
-        toast(provider === 'google' ? 'Google sign-in successful' : 'Facebook sign-in successful', 'success');
+        toast({
+          tone: 'success',
+          title:
+            provider === 'google' ? authCopy.googleSuccessTitle : authCopy.facebookSuccessTitle,
+          description: authCopy.welcomeBack.replace('{name}', next.user.name),
+          icon:
+            provider === 'google' ? (
+              <GoogleBrandIcon className="h-4 w-4" />
+            ) : (
+              <FacebookBrandIcon className="h-4 w-4" />
+            ),
+        });
         onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
       })
       .catch(() => {
         setSocialError({
           provider,
-          message:
-            provider === 'google' ? authCopy.googleFailed : authCopy.facebookFailed,
+          title: providerErrorTitle,
+          message: provider === 'google' ? authCopy.googleFailed : authCopy.facebookFailed,
         });
-        toast(provider === 'google' ? authCopy.googleFailed : authCopy.facebookFailed, 'error');
       })
       .finally(() => {
         setSocialCompleting(null);
       });
-  }, [dict, loginWithGoogleCode, loginWithFacebookCode, onSuccessNavigate]);
+  }, [dict, loginWithGoogleCode, loginWithFacebookCode, onSuccessNavigate, session, toast]);
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -178,6 +208,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
     setSubmitting(true);
     try {
       const next = await login(email, password);
+      notifySignedIn(next.user.name);
       onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
@@ -197,6 +228,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
     setSubmitting(true);
     try {
       const next = await repositories.auth.register(name, email, password);
+      notifySignedIn(next.user.name);
       onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Registration failed');
@@ -205,7 +237,32 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
     }
   }
 
-  function handleSendOtp(e: FormEvent) {
+  async function requestOtp(cleaned: string) {
+    setSubmitting(true);
+    try {
+      const result = await repositories.auth.sendOtp(cleaned);
+      setPhoneInput(result.phone || cleaned);
+      setOtpDevCode(result.devOtp ?? null);
+      setOtpSent(true);
+      setOtpCode('');
+      setResendSeconds(30);
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (/bd_phone_invalid|phone/i.test(message) && /400/.test(message)) {
+        setOtpError(dict.validation.bd_phone_invalid);
+      } else if (/429|too many/i.test(message)) {
+        setOtpError(dict.auth.rateLimited);
+      } else {
+        setOtpError(dict.auth.otpSendFailed);
+      }
+      return false;
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSendOtp(e: FormEvent) {
     e.preventDefault();
     setOtpError(null);
     setOtpMessage(null);
@@ -215,9 +272,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
       setOtpError(dict.validation.bd_phone_invalid);
       return;
     }
-    setOtpSent(true);
-    setOtpCode('');
-    setResendSeconds(30);
+    await requestOtp(cleaned);
   }
 
   async function handleVerifyOtp(e: FormEvent) {
@@ -225,37 +280,41 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
     setOtpError(null);
     setOtpMessage(null);
     const cleaned = normalizeBdPhone(phoneInput);
-    if (!isValidOtpCode(otpCode) || otpCode.trim() !== DEMO_OTP_CODE) {
+    if (!isValidOtpCode(otpCode)) {
       setOtpError(dict.auth.otpInvalid);
-      return;
-    }
-
-    if (cleaned !== DEMO_CUSTOMER_PHONE) {
-      setOtpMessage(dict.auth.otpOtherPhoneNotice.replace('{demoPhone}', DEMO_CUSTOMER_PHONE));
       return;
     }
 
     setSubmitting(true);
     try {
-      // Preview-mode phone OTP signs into the seeded customer account: use the
-      // live API credentials when the backend is connected, otherwise the mock one.
-      const next = isApiMode
-        ? await login('rahim@example.com', 'Customer@1234')
-        : await login(DEMO_CUSTOMER_EMAIL, 'password123');
+      const next = await loginWithOtp(cleaned, otpCode.trim());
+      notifySignedIn(next.user.name);
       onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
     } catch (err) {
-      setOtpError(err instanceof Error ? err.message : dict.auth.invalidCredentials);
+      const message = err instanceof Error ? err.message : '';
+      if (message === 'auth.otpDemoPhoneOnly') {
+        setOtpMessage(dict.auth.otpOtherPhoneNotice.replace('{demoPhone}', DEMO_CUSTOMER_PHONE));
+      } else if (message === 'auth.otpInvalid' || /invalid otp/i.test(message)) {
+        setOtpError(dict.auth.otpInvalid);
+      } else {
+        setOtpError(dict.auth.otpFailed);
+      }
     } finally {
       setSubmitting(false);
     }
   }
 
-  function handleResendOtp() {
-    if (resendSeconds > 0) return;
+  async function handleResendOtp() {
+    if (resendSeconds > 0 || submitting) return;
     setOtpError(null);
     setOtpMessage(null);
     setOtpCode('');
-    setResendSeconds(30);
+    const cleaned = normalizeBdPhone(phoneInput);
+    if (!isValidBdMobile(cleaned)) {
+      setOtpError(dict.validation.bd_phone_invalid);
+      return;
+    }
+    await requestOtp(cleaned);
   }
 
   function handleSocialClick(provider: SocialProvider) {
@@ -281,6 +340,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
     setSubmitting(true);
     try {
       const next = await login(demoEmail, demoPassword);
+      notifySignedIn(next.user.name);
       onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : dict.auth.invalidCredentials);
@@ -327,6 +387,33 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
 
       <div className="grid items-start gap-8 lg:grid-cols-12">
         <div className="space-y-5 rounded-xl border border-line bg-canvas p-6 lg:col-span-5">
+          {socialError && (
+            <div
+              role="alert"
+              className="flex items-start gap-3 rounded-lg border border-error-line bg-error-soft p-3.5"
+            >
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-error-line bg-canvas">
+                {socialError.provider === 'google' ? (
+                  <GoogleBrandIcon className="h-4 w-4" />
+                ) : (
+                  <FacebookBrandIcon className="h-4 w-4" />
+                )}
+              </span>
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-semibold text-error">{socialError.title}</p>
+                <p className="text-xs leading-relaxed text-ink-soft">{socialError.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSocialError(null)}
+                aria-label={dict.actions.dismiss}
+                className="-mr-1 -mt-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-secondary transition-colors hover:bg-canvas hover:text-primary cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
           <div
             role="tablist"
             aria-label={dict.auth.submit}
@@ -395,7 +482,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                     <button
                       type="button"
                       onClick={() => {
-                        setPhoneInput(DEMO_CUSTOMER_PHONE);
+                        setPhoneInput(samplePhone);
                         setOtpError(null);
                       }}
                       className="font-medium text-wine underline underline-offset-2 hover:text-wine-deep cursor-pointer"
@@ -414,8 +501,12 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                   </p>
                 )}
 
-                <button type="submit" className="btn btn-primary w-full">
-                  {dict.auth.sendOtp}
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="btn btn-primary w-full"
+                >
+                  {submitting ? '…' : dict.auth.sendOtp}
                 </button>
               </form>
             ) : (
@@ -423,9 +514,14 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                 <div className="flex items-start gap-2 rounded-lg border border-warning-line bg-warning-soft p-3 text-xs text-warning">
                   <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <p>
-                    {dict.auth.otpSentBanner
-                      .replace('{code}', DEMO_OTP_CODE)
-                      .replace('{phone}', formatPhoneMasked(normalizedPhone))}
+                    {otpDevCode
+                      ? (isApiMode ? dict.auth.otpSentDev : dict.auth.otpSentBanner)
+                          .replace('{code}', otpDevCode)
+                          .replace('{phone}', formatPhoneMasked(normalizedPhone))
+                      : dict.auth.otpSentGeneric.replace(
+                          '{phone}',
+                          formatPhoneMasked(normalizedPhone),
+                        )}
                   </p>
                 </div>
 
@@ -439,6 +535,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                       onClick={() => {
                         setOtpSent(false);
                         setOtpCode('');
+                        setOtpDevCode(null);
                         setOtpError(null);
                         setOtpMessage(null);
                       }}
@@ -479,13 +576,13 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                     <button
                       type="button"
                       onClick={() => {
-                        setPhoneInput(DEMO_CUSTOMER_PHONE);
-                        setOtpCode(DEMO_OTP_CODE);
+                        setPhoneInput(samplePhone);
+                        if (!isApiMode) setOtpCode(DEMO_OTP_CODE);
                         setOtpMessage(null);
                       }}
                       className="font-medium text-wine underline underline-offset-2 hover:text-wine-deep cursor-pointer"
                     >
-                      {dict.auth.useSamplePhone} ({DEMO_CUSTOMER_PHONE})
+                      {dict.auth.useSamplePhone} ({samplePhone})
                     </button>
                   </div>
                 )}
@@ -497,8 +594,8 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                 <div className="text-center">
                   <button
                     type="button"
-                    disabled={resendSeconds > 0}
-                    onClick={handleResendOtp}
+                    disabled={resendSeconds > 0 || submitting}
+                    onClick={() => void handleResendOtp()}
                     className="text-xs font-medium text-secondary underline-offset-2 hover:text-wine hover:underline disabled:cursor-default disabled:text-disabled cursor-pointer"
                   >
                     {resendSeconds > 0
@@ -624,15 +721,6 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
                   : dict.auth.facebookButton}
               </span>
             </button>
-
-            {socialError && (
-              <p
-                role="alert"
-                className="rounded-lg border border-error-line bg-error-soft p-3 text-xs text-error"
-              >
-                {socialError.message}
-              </p>
-            )}
 
             {socialNotice && (
               <div

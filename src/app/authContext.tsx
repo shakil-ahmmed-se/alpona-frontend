@@ -25,6 +25,7 @@ interface AuthContextValue {
   activeOutletId: string;
   setActiveOutletId: (outletId: string) => void;
   login: (email: string, password: string) => Promise<AuthContext>;
+  loginWithOtp: (phone: string, code: string) => Promise<AuthContext>;
   loginWithGoogleCode: (code: string) => Promise<AuthContext>;
   loginWithFacebookCode: (code: string) => Promise<AuthContext>;
   logout: () => Promise<void>;
@@ -64,6 +65,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const next = await repositories.auth.login(email, password);
+    setSession(next);
+    setActiveOutletId(resolveInitialOutlet(next));
+    return next;
+  }, []);
+
+  const loginWithOtp = useCallback(async (phone: string, code: string) => {
+    const next = await repositories.auth.verifyOtp(phone, code);
     setSession(next);
     setActiveOutletId(resolveInitialOutlet(next));
     return next;
@@ -119,6 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         activeOutletId,
         setActiveOutletId,
         login,
+        loginWithOtp,
         loginWithGoogleCode,
         loginWithFacebookCode,
         logout,

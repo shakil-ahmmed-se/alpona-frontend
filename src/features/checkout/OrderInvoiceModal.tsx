@@ -51,6 +51,14 @@ export function OrderInvoiceModal({
   const issuedDate = new Date(invoice?.issuedAt ?? order.createdAt).toLocaleString(
     locale === 'bn' ? 'bn-BD' : 'en-GB',
   );
+  const destination = [
+    order.shippingAddress.streetLine,
+    order.shippingAddress.upazila,
+    order.shippingAddress.district,
+    order.shippingAddress.division,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   const handleDownload = () => {
     const lines = [
@@ -67,7 +75,7 @@ export function OrderInvoiceModal({
       ``,
       `Customer:     ${order.shippingAddress.recipientName}`,
       `Phone:        ${order.shippingAddress.phone}`,
-      `Destination:  ${order.shippingAddress.streetLine}, ${order.shippingAddress.upazila}, ${order.shippingAddress.district}, ${order.shippingAddress.division}`,
+      `Destination:  ${destination}`,
       `--------------------------------------------------`,
       ...order.items.map(
         (item) =>
@@ -264,10 +272,7 @@ export function OrderInvoiceModal({
                 <p className="font-semibold text-stone-900">Billed To</p>
                 <p className="text-stone-800 font-medium">{order.shippingAddress.recipientName}</p>
                 <p className="font-mono text-stone-600">{order.shippingAddress.phone}</p>
-                <p className="text-stone-600">
-                  {order.shippingAddress.streetLine}, {order.shippingAddress.upazila},{' '}
-                  {order.shippingAddress.district}, {order.shippingAddress.division}
-                </p>
+                <p className="text-stone-600">{destination}</p>
               </div>
               <div className="space-y-1 sm:text-right">
                 <p className="font-semibold text-stone-900">Order &amp; Payment</p>

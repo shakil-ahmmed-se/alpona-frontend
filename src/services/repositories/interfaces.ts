@@ -151,6 +151,12 @@ export interface OrderRepository {
     orderId: string,
     nextPaymentMethod?: PaymentProviderCode,
   ): Promise<{ order: Order; attempt: PaymentAttempt | null }>;
+  /**
+   * Public exchange of the signed, short-lived gateway result token (from the
+   * `/checkout?payment=success&resultToken=...` redirect) for the paid order.
+   * Returns `null` when the token is missing/expired or the order is not paid.
+   */
+  getPaymentResult(token: string): Promise<Order | null>;
   trackByOrderNumber(orderNumber: string, phone: string): Promise<OrderTrackingBundle | null>;
   cancelCustomerOrder(
     orderNumber: string,
@@ -269,9 +275,20 @@ export interface CouponCreateInput {
   expiresAt: string;
 }
 
+export interface OtpSendResult {
+  phone: string;
+  expiresInSeconds: number;
+  /** Only returned outside production by the API/local mock; never in production. */
+  devOtp?: string;
+}
+
 export interface AuthRepository {
   login(email: string, password: string): Promise<AuthContext>;
   register(name: string, email: string, password: string, phone?: string): Promise<AuthContext>;
+  /** Requests a phone OTP; the real API returns `devOtp` only in non-production. */
+  sendOtp(phone: string): Promise<OtpSendResult>;
+  /** Verifies the OTP and starts a customer session. */
+  verifyOtp(phone: string, code: string): Promise<AuthContext>;
   /** URL that begins the server-side Google OAuth flow, or null in mock mode. */
   getGoogleLoginUrl(): string | null;
   /** Exchanges the one-time code from the Google callback for a session. */
