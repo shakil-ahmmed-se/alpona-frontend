@@ -84,6 +84,17 @@ export interface LoyaltySummary {
   nextTierPoints: number | null;
 }
 
+/** Tier thresholds from the backend loyalty ledger (1 point per ৳100 paid). */
+export function deriveLoyaltyTier(points: number): {
+  tier: LoyaltyTier;
+  nextTierPoints: number | null;
+} {
+  const safe = Number.isFinite(points) ? Math.max(0, Math.floor(points)) : 0;
+  if (safe >= 300) return { tier: 'Gold', nextTierPoints: null };
+  if (safe >= 100) return { tier: 'Silver', nextTierPoints: 300 };
+  return { tier: 'Member', nextTierPoints: 100 };
+}
+
 export function computeLoyaltyPoints(orders: ReadonlyArray<Order>): LoyaltySummary {
   const qualifyingSpendPoisha = orders
     .filter((o) => o.paymentStatus === OrderPaymentStatus.Paid)
@@ -91,15 +102,7 @@ export function computeLoyaltyPoints(orders: ReadonlyArray<Order>): LoyaltySumma
 
   // 1 point per ৳100 paid
   const points = Math.floor(qualifyingSpendPoisha / 10000);
-  let tier: LoyaltyTier = 'Member';
-  let nextTierPoints: number | null = 100;
-  if (points >= 300) {
-    tier = 'Gold';
-    nextTierPoints = null;
-  } else if (points >= 100) {
-    tier = 'Silver';
-    nextTierPoints = 300;
-  }
+  const { tier, nextTierPoints } = deriveLoyaltyTier(points);
 
   return {
     points,
@@ -109,24 +112,6 @@ export function computeLoyaltyPoints(orders: ReadonlyArray<Order>): LoyaltySumma
   };
 }
 
-const NEWSLETTER_STORAGE_KEY = 'alpona_newsletter_emails_v1';
-
 export function isValidNewsletterEmail(raw: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(raw.trim());
-}
-
-export function saveNewsletterEmail(raw: string): 'saved' | 'duplicate' | 'invalid' {
-  const email = raw.trim().toLowerCase();
-  if (!isValidNewsletterEmail(email)) return 'invalid';
-  if (typeof window === 'undefined' || !window.localStorage) return 'saved';
-  try {
-    const existingRaw = window.localStorage.getItem(NEWSLETTER_STORAGE_KEY);
-    const list = existingRaw ? (JSON.parse(existingRaw) as string[]) : [];
-    const safeList = Array.isArray(list) ? list : [];
-    if (safeList.includes(email)) return 'duplicate';
-    window.localStorage.setItem(NEWSLETTER_STORAGE_KEY, JSON.stringify([email, ...safeList]));
-    return 'saved';
-  } catch {
-    return 'saved';
-  }
 }

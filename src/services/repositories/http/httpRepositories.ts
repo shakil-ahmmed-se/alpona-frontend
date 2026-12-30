@@ -12,6 +12,7 @@ import {
   OrderPaymentStatus,
   PaymentAttemptStatus,
   PaymentProviderCode,
+  RETURN_REQUEST_STATUSES,
   Role,
   SOCIAL_CHANNELS,
   StockTransferStatus,
@@ -30,11 +31,17 @@ import type {
   Coupon,
   Campaign,
   CampaignCreateInput,
+  CreateReturnRequestInput,
+  CreateReviewInput,
   Customer,
   CustomerAddress,
   DeliveryZone,
   InventoryItem,
   Invoice,
+  LoyaltyAccount,
+  LoyaltyEntry,
+  NewsletterSubscribeResult,
+  NewsletterSubscriber,
   Order,
   Outlet,
   PaymentAttempt,
@@ -42,8 +49,13 @@ import type {
   Product,
   ProductImage,
   Refund,
+  ReturnRequest,
+  ReturnRequestStatus,
+  Review,
   Shipment,
   SocialAccount,
+  SocialCannedReply,
+  SocialCannedReplyInput,
   SocialChannel,
   SocialChannelStatus,
   SocialConversation,
@@ -77,6 +89,7 @@ import type {
   CustomerAddressInput,
   CustomerRepository,
   InventoryRepository,
+  NewsletterRepository,
   OrderFilterParams,
   OrderRepository,
   OrderTrackingBundle,
@@ -86,6 +99,9 @@ import type {
   ProductFilterParams,
   ProductListResult,
   ProductRepository,
+  ReturnRepository,
+  ReviewAdminFilters,
+  ReviewRepository,
   SettingsRepository,
   SocialInboxRepository,
   WishlistRepository,
@@ -1579,6 +1595,21 @@ export class HttpCustomerRepository implements CustomerRepository {
       method: 'DELETE',
     });
   }
+
+  async getLoyalty(auth: AuthContext): Promise<LoyaltyAccount> {
+    const raw = await requestJson<any>('/loyalty/me');
+    const entries: LoyaltyEntry[] = (Array.isArray(raw?.entries) ? raw.entries : []).map(
+      (row: any) => ({
+        id: String(row?.id ?? ''),
+        customerId: String(row?.customerId ?? ''),
+        points: Number(row?.points ?? 0),
+        reason: String(row?.reason ?? ''),
+        orderId: row?.orderId ? String(row.orderId) : undefined,
+        createdAt: String(row?.createdAt ?? ''),
+      }),
+    );
+    return { points: Number(raw?.points ?? 0), entries };
+  }
 }
 
 export class HttpSettingsRepository implements SettingsRepository {
@@ -2006,6 +2037,19 @@ function mapBackendSocialConversation(raw: any): SocialConversation {
     lastMessageAt: raw?.lastMessageAt ? String(raw.lastMessageAt) : null,
     lastMessagePreview: raw?.lastMessagePreview ? String(raw.lastMessagePreview) : null,
     lastReplyAt: raw?.lastReplyAt ? String(raw.lastReplyAt) : null,
+    awaitingReply: Boolean(raw?.awaitingReply),
+    createdAt: String(raw?.createdAt ?? new Date().toISOString()),
+    updatedAt: String(raw?.updatedAt ?? raw?.createdAt ?? new Date().toISOString()),
+  };
+}
+
+function mapBackendSocialCannedReply(raw: any): SocialCannedReply {
+  return {
+    id: String(raw?.id ?? ''),
+    title: String(raw?.title ?? ''),
+    body: String(raw?.body ?? ''),
+    createdBy: raw?.createdBy ? String(raw.createdBy) : null,
+    createdByName: raw?.createdByName ? String(raw.createdByName) : null,
     createdAt: String(raw?.createdAt ?? new Date().toISOString()),
     updatedAt: String(raw?.updatedAt ?? raw?.createdAt ?? new Date().toISOString()),
   };
@@ -2105,6 +2149,7 @@ export class HttpSocialInboxRepository implements SocialInboxRepository {
     if (filters.status) params.set('status', filters.status);
     if (filters.assignedTo?.trim()) params.set('assignedTo', filters.assignedTo.trim());
     if (filters.query?.trim()) params.set('query', filters.query.trim());
+    if (filters.awaitingReply) params.set('awaitingReply', 'true');
     const qs = params.toString();
     const raw = await requestJson<any>(`/social-inbox${qs ? `?${qs}` : ''}`);
     const items = (Array.isArray(raw?.items) ? raw.items : []).map(mapBackendSocialConversation);
@@ -2118,6 +2163,7 @@ export class HttpSocialInboxRepository implements SocialInboxRepository {
         inProgress: Number(summary.inProgress ?? 0),
         resolved: Number(summary.resolved ?? 0),
         unassigned: Number(summary.unassigned ?? 0),
+        awaitingReply: Number(summary.awaitingReply ?? 0),
       },
     };
   }
@@ -2188,6 +2234,59 @@ export class HttpSocialInboxRepository implements SocialInboxRepository {
     };
   }
 
+  async retryMessage(
+    _auth: AuthContext,
+    conversationId: string,
+    messageId: string,
+  ): Promise<SocialReplyResult> {
+    const raw = await requestJson<any>(
+      `/social-inbox/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/retry`,
+      { method: 'POST' },
+    );
+    return {
+      delivery: raw?.delivery === 'meta' ? 'meta' : 'manual',
+      message: mapBackendSocialMessage(raw?.message),
+      conversation: mapBackendSocialConversation(raw?.conversation),
+    };
+  }
+
+  async listTemplates(_auth: AuthContext): Promise<SocialCannedReply[]> {
+    const raw = await requestJson<any[]>('/social-inbox/templates');
+    return (Array.isArray(raw) ? raw : []).map(mapBackendSocialCannedReply);
+  }
+
+  async createTemplate(
+    _auth: AuthContext,
+    input: SocialCannedReplyInput,
+  ): Promise<SocialCannedReply> {
+    const raw = await requestJson<any>('/social-inbox/templates', {
+      method: 'POST',
+      body: JSON.stringify({ title: input.title, body: input.body }),
+    });
+    return mapBackendSocialCannedReply(raw);
+  }
+
+  async updateTemplate(
+    _auth: AuthContext,
+    id: string,
+    patch: Partial<SocialCannedReplyInput>,
+  ): Promise<SocialCannedReply> {
+    const raw = await requestJson<any>(
+      `/social-inbox/templates/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+    return mapBackendSocialCannedReply(raw);
+  }
+
+  async deleteTemplate(_auth: AuthContext, id: string): Promise<void> {
+    await requestJson<any>(`/social-inbox/templates/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
   async searchProducts(
     _auth: AuthContext,
     query: string,
@@ -2226,5 +2325,170 @@ export class HttpSocialInboxRepository implements SocialInboxRepository {
       })),
       suggestedReply: String(row.suggestedReply ?? ''),
     }));
+  }
+}
+
+/* ── Reviews / Returns / Newsletter ────────────────────────────────────── */
+
+function mapBackendReview(raw: any): Review {
+  return {
+    id: String(raw?.id ?? ''),
+    productId: String(raw?.productId ?? ''),
+    productName: raw?.productName ? String(raw.productName) : undefined,
+    productNameBn: raw?.productNameBn ? String(raw.productNameBn) : undefined,
+    customerId: String(raw?.customerId ?? ''),
+    customerName: String(raw?.customerName ?? 'Verified Buyer'),
+    rating: Number(raw?.rating ?? 5),
+    comment: String(raw?.comment ?? ''),
+    photoUrls: Array.isArray(raw?.photoUrls) ? raw.photoUrls.map(String) : [],
+    sellerReply: raw?.sellerReply ? String(raw.sellerReply) : undefined,
+    isApproved: raw?.isApproved !== false,
+    verifiedPurchase: Boolean(raw?.verifiedPurchase),
+    createdAt: String(raw?.createdAt ?? ''),
+  };
+}
+
+function mapBackendReturnRequest(raw: any): ReturnRequest {
+  const statusRaw = String(raw?.status ?? 'REQUESTED').toUpperCase();
+  const status: ReturnRequestStatus = (RETURN_REQUEST_STATUSES as readonly string[]).includes(
+    statusRaw,
+  )
+    ? (statusRaw as ReturnRequestStatus)
+    : 'REQUESTED';
+  const type = String(raw?.type ?? raw?.requestType ?? 'RETURN').toUpperCase() === 'EXCHANGE'
+    ? 'EXCHANGE'
+    : 'RETURN';
+  return {
+    id: String(raw?.id ?? ''),
+    orderId: String(raw?.orderId ?? ''),
+    orderNumber: raw?.orderNumber ? String(raw.orderNumber) : undefined,
+    customerId: String(raw?.customerId ?? ''),
+    customerName: raw?.customerName ? String(raw.customerName) : undefined,
+    type,
+    reason: String(raw?.reason ?? ''),
+    status,
+    adminNotes: raw?.adminNotes ? String(raw.adminNotes) : undefined,
+    createdAt: String(raw?.createdAt ?? ''),
+    updatedAt: raw?.updatedAt ? String(raw.updatedAt) : undefined,
+  };
+}
+
+function mapBackendNewsletterSubscriber(raw: any): NewsletterSubscriber {
+  return {
+    id: String(raw?.id ?? ''),
+    email: String(raw?.email ?? ''),
+    createdAt: String(raw?.createdAt ?? ''),
+  };
+}
+
+export class HttpReviewRepository implements ReviewRepository {
+  async listApproved(productId?: string): Promise<Review[]> {
+    const qs = productId ? `?productId=${encodeURIComponent(productId)}` : '';
+    const raw = await requestJson<any[]>(`/reviews${qs}`);
+    return (Array.isArray(raw) ? raw : []).map(mapBackendReview);
+  }
+
+  async listAdmin(_auth: AuthContext, filters: ReviewAdminFilters = {}): Promise<Review[]> {
+    const params = new URLSearchParams();
+    if (filters.status && filters.status !== 'all') params.set('status', filters.status);
+    if (filters.productId) params.set('productId', filters.productId);
+    const qs = params.toString();
+    const raw = await requestJson<any[]>(`/reviews/admin${qs ? `?${qs}` : ''}`);
+    return (Array.isArray(raw) ? raw : []).map(mapBackendReview);
+  }
+
+  async create(_auth: AuthContext, input: CreateReviewInput): Promise<Review> {
+    const raw = await requestJson<any>('/reviews', {
+      method: 'POST',
+      body: JSON.stringify({
+        productId: input.productId,
+        rating: input.rating,
+        comment: input.comment,
+        ...(input.customerName ? { customerName: input.customerName } : {}),
+        ...(input.photoUrls && input.photoUrls.length > 0
+          ? { photoUrls: input.photoUrls }
+          : {}),
+      }),
+    });
+    return mapBackendReview(raw);
+  }
+
+  async setApproval(_auth: AuthContext, id: string, isApproved: boolean): Promise<Review> {
+    const raw = await requestJson<any>(`/reviews/${encodeURIComponent(id)}/approval`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isApproved }),
+    });
+    return mapBackendReview(raw);
+  }
+
+  async reply(_auth: AuthContext, id: string, reply: string): Promise<Review> {
+    const raw = await requestJson<any>(`/reviews/${encodeURIComponent(id)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({ reply }),
+    });
+    return mapBackendReview(raw);
+  }
+
+  async remove(_auth: AuthContext, id: string): Promise<void> {
+    await requestJson(`/reviews/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+}
+
+export class HttpReturnRepository implements ReturnRepository {
+  async list(_auth: AuthContext): Promise<ReturnRequest[]> {
+    const raw = await requestJson<any[]>('/returns');
+    return (Array.isArray(raw) ? raw : []).map(mapBackendReturnRequest);
+  }
+
+  async create(_auth: AuthContext, input: CreateReturnRequestInput): Promise<ReturnRequest> {
+    const raw = await requestJson<any>('/returns', {
+      method: 'POST',
+      body: JSON.stringify({
+        orderId: input.orderId,
+        reason: input.reason,
+        requestType: input.requestType ?? 'RETURN',
+      }),
+    });
+    return mapBackendReturnRequest(raw);
+  }
+
+  async updateStatus(
+    _auth: AuthContext,
+    id: string,
+    status: ReturnRequestStatus,
+    adminNotes?: string,
+  ): Promise<ReturnRequest> {
+    const raw = await requestJson<any>(`/returns/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        status,
+        ...(adminNotes !== undefined ? { adminNotes } : {}),
+      }),
+    });
+    return mapBackendReturnRequest(raw);
+  }
+}
+
+export class HttpNewsletterRepository implements NewsletterRepository {
+  async subscribe(email: string): Promise<NewsletterSubscribeResult> {
+    const raw = await requestJson<any>('/newsletter', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+    return {
+      subscriber: mapBackendNewsletterSubscriber(raw),
+      alreadySubscribed: Boolean(raw?.alreadySubscribed),
+    };
+  }
+
+  async listAdmin(_auth: AuthContext): Promise<NewsletterSubscriber[]> {
+    const raw = await requestJson<any[]>('/newsletter/admin');
+    return (Array.isArray(raw) ? raw : []).map(mapBackendNewsletterSubscriber);
+  }
+
+  async removeAdmin(_auth: AuthContext, id: string): Promise<void> {
+    await requestJson(`/newsletter/admin/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
   }
 }

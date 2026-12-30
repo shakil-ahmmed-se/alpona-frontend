@@ -47,7 +47,12 @@ class MockDatabaseStore {
             !Array.isArray(parsed.socialConversations) ||
             !Array.isArray(parsed.socialMessages) ||
             !Array.isArray(parsed.socialNotes) ||
-            !Array.isArray(parsed.socialAccounts)
+            !Array.isArray(parsed.socialAccounts) ||
+            !Array.isArray(parsed.socialTemplates) ||
+            !Array.isArray(parsed.reviews) ||
+            !Array.isArray(parsed.returnRequests) ||
+            !Array.isArray(parsed.newsletterSubscribers) ||
+            !Array.isArray(parsed.loyaltyLedger)
           ) {
             const seed = createSeedDatabase();
             if (!Array.isArray(parsed.contactMessages)) {
@@ -59,6 +64,17 @@ class MockDatabaseStore {
             }
             if (!Array.isArray(parsed.socialMessages)) parsed.socialMessages = seed.socialMessages;
             if (!Array.isArray(parsed.socialNotes)) parsed.socialNotes = seed.socialNotes;
+            if (!Array.isArray(parsed.socialTemplates)) {
+              parsed.socialTemplates = seed.socialTemplates;
+            }
+            if (!Array.isArray(parsed.reviews)) parsed.reviews = seed.reviews;
+            if (!Array.isArray(parsed.returnRequests)) {
+              parsed.returnRequests = seed.returnRequests;
+            }
+            if (!Array.isArray(parsed.newsletterSubscribers)) {
+              parsed.newsletterSubscribers = seed.newsletterSubscribers;
+            }
+            if (!Array.isArray(parsed.loyaltyLedger)) parsed.loyaltyLedger = seed.loyaltyLedger;
           }
           this.db = parsed;
           return this.db;

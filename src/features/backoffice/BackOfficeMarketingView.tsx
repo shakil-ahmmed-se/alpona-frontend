@@ -3,21 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, MessageSquare, Plus, Tag, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Eye, EyeOff, Mail, MessageSquare, Plus, Tag, Trash2 } from 'lucide-react';
 import { useAuth } from '../../app/authContext';
 import { useI18n } from '../../app/i18n';
 import { repositories } from '../../services/repositories';
 import { mockDbStore } from '../../services/mockDb';
-import type { Coupon, Product } from '../../shared/types/domain';
+import type { Coupon, NewsletterSubscriber, Product, Review } from '../../shared/types/domain';
 import { toPoisha } from '../../shared/utils/money';
-import {
-  deleteUserReview,
-  loadAllUserReviews,
-  saveSellerReply,
-  toggleReviewHidden,
-  type ProductReviewEntry,
-} from '../catalog/productReviews';
 
 interface BackOfficeMarketingViewProps {
   products: Product[];
@@ -27,7 +20,14 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
   const { locale, formatPrice, formatCount } = useI18n();
   const { session, handleApiError } = useAuth();
   const [coupons, setCoupons] = useState<Coupon[]>([]);
-  const [reviews, setReviews] = useState<ProductReviewEntry[]>(() => loadAllUserReviews());
+  const [reviews, setReviews] = useState<Review[]>([]);
+  const [reviewsLoading, setReviewsLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'pending' | 'approved'>('all');
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
+  const [newsletterSubscribers, setNewsletterSubscribers] = useState<NewsletterSubscriber[]>([]);
+  const [newsletterError, setNewsletterError] = useState<string | null>(null);
+  const [newsletterBusyId, setNewsletterBusyId] = useState<string | null>(null);
 
   interface FlashSale { id: string; titleEn: string; titleBn: string; discountPercent: number; startsAt: string; endsAt: string; isActive: boolean; }
   const API_BASE =
@@ -55,6 +55,47 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
   const productNameById = new Map(
     products.map((p) => [p.id, locale === 'bn' ? p.nameBn : p.nameEn]),
   );
+
+  const extractErrorMessage = useCallback(
+    (err: unknown): string =>
+      err instanceof Error
+        ? err.message.replace(/^API \d+:\s*/, '')
+        : handleApiError(err),
+    [handleApiError],
+  );
+
+  const loadReviews = useCallback(async () => {
+    if (!session) return;
+    setReviewsLoading(true);
+    setReviewError(null);
+    try {
+      const rows = await repositories.reviews.listAdmin(session);
+      setReviews(rows);
+    } catch (err) {
+      setReviewError(extractErrorMessage(err));
+    } finally {
+      setReviewsLoading(false);
+    }
+  }, [session, extractErrorMessage]);
+
+  const loadNewsletterSubscribers = useCallback(async () => {
+    if (!session) return;
+    setNewsletterError(null);
+    try {
+      const rows = await repositories.newsletter.listAdmin(session);
+      setNewsletterSubscribers(rows);
+    } catch (err) {
+      setNewsletterError(extractErrorMessage(err));
+    }
+  }, [session, extractErrorMessage]);
+
+  useEffect(() => {
+    void loadReviews();
+  }, [loadReviews]);
+
+  useEffect(() => {
+    void loadNewsletterSubscribers();
+  }, [loadNewsletterSubscribers]);
 
   useEffect(() => {
     if (!session) return;
@@ -235,20 +276,75 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
     }
   }
 
-  function handleSaveReply(reviewId: string) {
-    const draft = replyDrafts[reviewId] ?? '';
-    const updated = saveSellerReply(reviewId, draft);
-    setReviews(updated);
-    setSavedNotice('Seller reply updated.');
+  async function handleSaveReply(rev: Review) {
+    if (!session) return;
+    const draft = (replyDrafts[rev.id] ?? rev.sellerReply ?? '').trim();
+    if (!draft) {
+      setReviewError('Reply cannot be empty.');
+      return;
+    }
+    setReviewBusyId(rev.id);
+    setReviewError(null);
+    try {
+      const updated = await repositories.reviews.reply(session, rev.id, draft);
+      setReviews((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      setSavedNotice('Seller reply updated.');
+    } catch (err) {
+      setReviewError(extractErrorMessage(err));
+    } finally {
+      setReviewBusyId(null);
+    }
   }
 
-  function handleToggleHidden(reviewId: string) {
-    setReviews(toggleReviewHidden(reviewId));
+  async function handleToggleHidden(rev: Review) {
+    if (!session) return;
+    setReviewBusyId(rev.id);
+    setReviewError(null);
+    try {
+      const updated = await repositories.reviews.setApproval(session, rev.id, !rev.isApproved);
+      setReviews((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    } catch (err) {
+      setReviewError(extractErrorMessage(err));
+    } finally {
+      setReviewBusyId(null);
+    }
   }
 
-  function handleDeleteReview(reviewId: string) {
-    setReviews(deleteUserReview(reviewId));
+  async function handleDeleteReview(reviewId: string) {
+    if (!session) return;
+    setReviewBusyId(reviewId);
+    setReviewError(null);
+    try {
+      await repositories.reviews.remove(session, reviewId);
+      setReviews((prev) => prev.filter((r) => r.id !== reviewId));
+      setSavedNotice('Review deleted.');
+    } catch (err) {
+      setReviewError(extractErrorMessage(err));
+    } finally {
+      setReviewBusyId(null);
+    }
   }
+
+  async function handleDeleteSubscriber(subscriber: NewsletterSubscriber) {
+    if (!session) return;
+    setNewsletterBusyId(subscriber.id);
+    setNewsletterError(null);
+    try {
+      await repositories.newsletter.removeAdmin(session, subscriber.id);
+      setNewsletterSubscribers((prev) => prev.filter((row) => row.id !== subscriber.id));
+      setSavedNotice(`Newsletter subscriber ${subscriber.email} removed.`);
+    } catch (err) {
+      setNewsletterError(extractErrorMessage(err));
+    } finally {
+      setNewsletterBusyId(null);
+    }
+  }
+
+  const pendingReviewCount = reviews.filter((r) => !r.isApproved).length;
+  const visibleReviews =
+    reviewFilter === 'all'
+      ? reviews
+      : reviews.filter((r) => (reviewFilter === 'pending' ? !r.isApproved : r.isApproved));
 
   return (
     <div className="space-y-6">
@@ -495,54 +591,106 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
         </div>
       </section>
 
-      <section className="bg-white border border-stone-200 rounded-xl p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <MessageSquare className="w-4 h-4 text-teal-700" />
-          <h2 className="text-sm font-semibold text-stone-900">
-            {locale === 'bn' ? 'ক্রেতাদের রিভিউ মডারেশন' : 'Customer Review Moderation'} ({formatCount(reviews.length)})
-          </h2>
+            <section className="bg-white border border-stone-200 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <MessageSquare className="w-4 h-4 text-teal-700" />
+            <h2 className="text-sm font-semibold text-stone-900">
+              {locale === 'bn' ? 'ক্রেতাদের রিভিউ মডারেশন' : 'Customer Review Moderation'} ({formatCount(reviews.length)})
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: 'all', label: locale === 'bn' ? 'সব' : 'All', count: reviews.length },
+                {
+                  key: 'pending',
+                  label: locale === 'bn' ? 'লুকানো' : 'Pending',
+                  count: pendingReviewCount,
+                },
+                {
+                  key: 'approved',
+                  label: locale === 'bn' ? 'প্রকাশিত' : 'Approved',
+                  count: reviews.length - pendingReviewCount,
+                },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setReviewFilter(item.key)}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded-md border cursor-pointer ${
+                  reviewFilter === item.key
+                    ? 'bg-stone-900 text-white border-stone-900'
+                    : 'bg-white text-stone-700 border-stone-300 hover:border-stone-400'
+                }`}
+              >
+                {item.label} ({formatCount(item.count)})
+              </button>
+            ))}
+          </div>
         </div>
 
-        {reviews.length === 0 ? (
+        {reviewError && (
+          <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+            {reviewError}
+          </p>
+        )}
+
+        {reviewsLoading ? (
+          <p className="text-xs text-stone-500">
+            {locale === 'bn' ? 'রিভিউ লোড হচ্ছে…' : 'Loading reviews…'}
+          </p>
+        ) : visibleReviews.length === 0 ? (
           <p className="text-xs text-stone-500">
             {locale === 'bn'
-              ? 'এখনো কোনো নতুন ক্রেতা রিভিউ জমা হয়নি। যেকোনো পণ্যের পৃষ্ঠা থেকে রিভিউ দিলে এখানে দেখাবে।'
-              : 'No shopper-submitted reviews yet. Submit a review on any product page to test moderation and seller replies here.'}
+              ? 'এই তালিকায় কোনো রিভিউ নেই।'
+              : 'No reviews in this view.'}
           </p>
         ) : (
           <div className="space-y-3">
-            {reviews.map((rev) => (
+            {visibleReviews.map((rev) => (
               <div
                 key={rev.id}
                 className={`border rounded-lg p-4 space-y-3 ${
-                  rev.hidden ? 'border-stone-200 bg-stone-50 opacity-75' : 'border-stone-200 bg-white'
+                  !rev.isApproved ? 'border-stone-200 bg-stone-50 opacity-80' : 'border-stone-200 bg-white'
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
                   <div className="space-y-0.5">
                     <p className="font-semibold text-stone-900">
-                      {rev.authorName} · <span className="font-normal text-stone-500">{rev.city}</span> ·{' '}
-                      <span className="text-amber-600">★ {rev.rating.toFixed(1)}</span>
+                      {rev.customerName} ·{' '}
+                      <span className="font-normal text-stone-500">
+                        {new Date(rev.createdAt).toLocaleDateString(locale === 'bn' ? 'bn-BD' : 'en-GB')}
+                      </span>{' '}
+                      · <span className="text-amber-600">★ {rev.rating.toFixed(1)}</span>
+                      {rev.verifiedPurchase && (
+                        <span className="text-teal-700 font-medium"> · Verified Buyer</span>
+                      )}
                     </p>
                     <p className="text-[11px] text-teal-700 font-medium">
-                      {productNameById.get(rev.productId) ?? rev.productId}
-                      {rev.hidden ? ' · Hidden from storefront' : ''}
+                      {locale === 'bn'
+                        ? rev.productNameBn || productNameById.get(rev.productId) || rev.productId
+                        : rev.productName || productNameById.get(rev.productId) || rev.productId}
+                      {!rev.isApproved ? ' · Hidden from storefront' : ' · Approved'}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => handleToggleHidden(rev.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-stone-700 bg-white border border-stone-300 hover:border-stone-400 rounded-md cursor-pointer"
+                      disabled={reviewBusyId === rev.id}
+                      onClick={() => void handleToggleHidden(rev)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-stone-700 bg-white border border-stone-300 hover:border-stone-400 disabled:opacity-50 rounded-md cursor-pointer"
                     >
-                      {rev.hidden ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-                      {rev.hidden ? 'Show' : 'Hide'}
+                      {rev.isApproved ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                      {rev.isApproved ? 'Hide' : 'Show'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDeleteReview(rev.id)}
+                      disabled={reviewBusyId === rev.id}
+                      onClick={() => void handleDeleteReview(rev.id)}
                       aria-label="Delete review"
-                      className="p-1.5 text-rose-700 bg-white border border-stone-300 hover:border-rose-300 rounded-md cursor-pointer"
+                      className="p-1.5 text-rose-700 bg-white border border-stone-300 hover:border-rose-300 disabled:opacity-50 rounded-md cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -551,17 +699,23 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
 
                 <p className="text-xs text-stone-700 leading-relaxed">{rev.comment}</p>
 
-                {rev.photoDataUrl && (
-                  <img
-                    src={rev.photoDataUrl}
-                    alt={`Photo by ${rev.authorName}`}
-                    className="w-20 h-20 object-cover rounded-lg border border-stone-200"
-                  />
+                {rev.photoUrls.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {rev.photoUrls.map((url, idx) => (
+                      <img
+                        key={`${rev.id}-photo-${idx}`}
+                        src={url}
+                        alt={`Photo by ${rev.customerName}`}
+                        className="w-20 h-20 object-cover rounded-lg border border-stone-200"
+                      />
+                    ))}
+                  </div>
                 )}
 
                 <div className="flex flex-col sm:flex-row gap-2 pt-1">
                   <input
                     type="text"
+                    maxLength={1000}
                     value={replyDrafts[rev.id] ?? rev.sellerReply ?? ''}
                     onChange={(e) =>
                       setReplyDrafts((prev) => ({ ...prev, [rev.id]: e.target.value }))
@@ -571,14 +725,71 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
                   />
                   <button
                     type="button"
-                    onClick={() => handleSaveReply(rev.id)}
-                    className="btn btn-primary btn-sm"
+                    disabled={reviewBusyId === rev.id}
+                    onClick={() => void handleSaveReply(rev)}
+                    className="btn btn-primary btn-sm disabled:opacity-50"
                   >
                     Save Reply
                   </button>
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      <section className="bg-white border border-stone-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Mail className="w-4 h-4 text-teal-700" />
+          <h2 className="text-sm font-semibold text-stone-900">
+            {locale === 'bn' ? 'নিউজলেটার সাবস্ক্রাইবার' : 'Newsletter Subscribers'} ({formatCount(newsletterSubscribers.length)})
+          </h2>
+        </div>
+
+        {newsletterError && (
+          <p role="alert" className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+            {newsletterError}
+          </p>
+        )}
+
+        {newsletterSubscribers.length === 0 ? (
+          <p className="text-xs text-stone-500">
+            {locale === 'bn'
+              ? 'এখনো কোনো নিউজলেটার সাবস্ক্রাইবার নেই। ফুটার ফর্ম থেকে সাবস্ক্রাইব করলে এখানে দেখা যাবে।'
+              : 'No newsletter subscribers yet. Sign-ups from the storefront footer will appear here.'}
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs tabular-nums">
+              <thead className="bg-stone-50 border-y border-stone-200 text-stone-600">
+                <tr>
+                  <th className="py-2.5 px-3 font-medium">Email</th>
+                  <th className="py-2.5 px-3 font-medium">Subscribed</th>
+                  <th className="py-2.5 px-3 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {newsletterSubscribers.map((sub) => (
+                  <tr key={sub.id}>
+                    <td className="py-2.5 px-3 font-medium text-stone-900">{sub.email}</td>
+                    <td className="py-2.5 px-3 text-stone-600">
+                      {new Date(sub.createdAt).toLocaleDateString(locale === 'bn' ? 'bn-BD' : 'en-GB')}
+                    </td>
+                    <td className="py-2.5 px-3 text-right">
+                      <button
+                        type="button"
+                        disabled={newsletterBusyId === sub.id}
+                        onClick={() => void handleDeleteSubscriber(sub)}
+                        aria-label={`Remove subscriber ${sub.email}`}
+                        className="p-1 text-rose-700 bg-white border border-stone-300 hover:border-rose-300 disabled:opacity-50 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

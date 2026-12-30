@@ -723,10 +723,32 @@ test('mock social inbox lists, filters, searches and scopes conversations with d
   const all = await repo.listConversations(admin);
   assert.equal(all.total, 7);
   assert.equal(all.items.length, 7);
-  assert.deepEqual(all.summary, { total: 7, new: 4, inProgress: 2, resolved: 1, unassigned: 4 });
+  assert.deepEqual(all.summary, {
+    total: 7,
+    new: 4,
+    inProgress: 2,
+    resolved: 1,
+    unassigned: 4,
+    awaitingReply: 5,
+  });
   // Newest activity first: the WhatsApp enquiry is 12 minutes old.
   assert.equal(all.items[0].id, 'conv-wa-001');
   assert.equal(all.items[0].assignedToName, null);
+  assert.equal(all.items[0].awaitingReply, true);
+  assert.equal(all.items.find((c) => c.id === 'conv-man-001')?.awaitingReply, false);
+
+  const awaiting = await repo.listConversations(admin, { awaitingReply: true });
+  assert.deepEqual(
+    awaiting.items.map((c) => c.id).sort(),
+    ['conv-fb-001', 'conv-ig-001', 'conv-ig-002', 'conv-wa-001', 'conv-yt-001'],
+  );
+  assert.equal(awaiting.total, 5);
+  assert.ok(awaiting.items.every((c) => c.awaitingReply));
+  const awaitingAndChannel = await repo.listConversations(admin, {
+    awaitingReply: true,
+    channel: 'INSTAGRAM_DM',
+  });
+  assert.deepEqual(awaitingAndChannel.items.map((c) => c.id), ['conv-ig-002']);
 
   const fb = await repo.listConversations(admin, { channel: 'FACEBOOK_COMMENT' });
   assert.deepEqual(fb.items.map((c) => c.id), ['conv-fb-001']);
@@ -834,7 +856,13 @@ test('mock social inbox logs manual conversations, records LOGGED replies, and e
   assert.equal(created.assignedTo, null);
   assert.equal(created.postUrl, 'https://instagram.com/p/abc123/');
   assert.equal(created.lastMessagePreview, 'Is the emerald kurti available in M?');
+  assert.equal(created.awaitingReply, true);
   assert.equal((await repo.listConversations(sales)).total, 8);
+  const awaitingNew = await repo.listConversations(sales, {
+    awaitingReply: true,
+    query: 'Nusrat Jahan',
+  });
+  assert.deepEqual(awaitingNew.items.map((c) => c.id), [created.id]);
   const createdDetail = await repo.getConversation(sales, created.id);
   assert.equal(createdDetail.messages.length, 1);
   assert.equal(createdDetail.messages[0].direction, 'INBOUND');
@@ -852,6 +880,12 @@ test('mock social inbox logs manual conversations, records LOGGED replies, and e
   assert.equal(manualReply.conversation.status, 'IN_PROGRESS');
   assert.ok(manualReply.conversation.lastReplyAt);
   assert.equal(manualReply.conversation.lastMessagePreview, 'Yes, size M is in stock.');
+  assert.equal(manualReply.conversation.awaitingReply, false);
+  const answered = await repo.listConversations(sales, {
+    awaitingReply: true,
+    query: 'Nusrat Jahan',
+  });
+  assert.equal(answered.total, 0);
 
   // External Meta threads simulate Graph API delivery unless LOG_ONLY is requested.
   await assert.rejects(() => repo.reply(customer, 'conv-fb-001', 'Nope'), AuthorizationError);
@@ -910,6 +944,164 @@ test('mock social inbox logs manual conversations, records LOGGED replies, and e
   assert.equal(unassigned.assignedToName, null);
   const adminAssigned = await repo.updateConversation(admin, created.id, { assignedTo: 'u-mgr-2' });
   assert.equal(adminAssigned.assignedTo, 'u-mgr-2');
+  // A resolved conversation never asks for a reply, even without an outbound reply.
+  const resolvedAgain = await repo.updateConversation(admin, created.id, { status: 'RESOLVED' });
+  assert.equal(resolvedAgain.awaitingReply, false);
+});
+
+test('mock social inbox manages canned reply templates with validation and RBAC', async () => {
+  mockDbStore.setSkipLatency(true);
+  mockDbStore.reset();
+  const authRepo = new MockAuthRepository();
+  const repo = new MockSocialInboxRepository();
+  const sales = await authRepo.login('sales.dhn1@alpona.bd', 'password123');
+  const customer = await authRepo.login('customer@alpona.bd', 'password123');
+
+  await assert.rejects(() => repo.listTemplates(customer), AuthorizationError);
+  const seeded = await repo.listTemplates(sales);
+  assert.deepEqual(
+    seeded.map((tpl) => tpl.title),
+    ['Delivery timeline', 'Payment and COD', 'Size guidance'],
+  );
+  assert.ok(seeded.every((tpl) => tpl.createdByName === 'Farhan Kabir'));
+  assert.match(seeded[0].body, /nationwide/i);
+
+  await assert.rejects(
+    () => repo.createTemplate(customer, { title: 'Nope', body: 'Not allowed' }),
+    AuthorizationError,
+  );
+  await assert.rejects(() => repo.createTemplate(sales, { title: '   ', body: 'Body' }), /title/i);
+  await assert.rejects(() => repo.createTemplate(sales, { title: 'Title', body: '   ' }), /message/i);
+  await assert.rejects(
+    () => repo.createTemplate(sales, { title: 'x'.repeat(81), body: 'Body' }),
+    /80 characters/i,
+  );
+  await assert.rejects(
+    () => repo.createTemplate(sales, { title: 'Title', body: 'x'.repeat(2001) }),
+    /2000 characters/i,
+  );
+
+  const created = await repo.createTemplate(sales, {
+    title: '  Wholesale enquiry  ',
+    body: '  Thanks for your interest! Our team will share wholesale pricing shortly.  ',
+  });
+  assert.match(created.id, /^stpl-/);
+  assert.equal(created.title, 'Wholesale enquiry');
+  assert.equal(
+    created.body,
+    'Thanks for your interest! Our team will share wholesale pricing shortly.',
+  );
+  assert.equal(created.createdBy, sales.user.id);
+  assert.equal(created.createdByName, sales.user.name);
+  assert.equal((await repo.listTemplates(sales)).length, 4);
+
+  await assert.rejects(
+    () => repo.updateTemplate(sales, created.id, {}),
+    /Provide title/i,
+  );
+  await assert.rejects(
+    () => repo.updateTemplate(sales, created.id, { title: '   ' }),
+    /title/i,
+  );
+  await assert.rejects(
+    () => repo.updateTemplate(sales, created.id, { body: '   ' }),
+    /message/i,
+  );
+  await assert.rejects(
+    () => repo.updateTemplate(sales, 'stpl-missing', { title: 'Missing' }),
+    /not found/i,
+  );
+  await assert.rejects(
+    () => repo.updateTemplate(customer, created.id, { title: 'Nope' }),
+    AuthorizationError,
+  );
+  const updated = await repo.updateTemplate(sales, created.id, {
+    title: '  Wholesale pricing  ',
+  });
+  assert.equal(updated.title, 'Wholesale pricing');
+  assert.equal(updated.body, created.body);
+
+  await assert.rejects(() => repo.deleteTemplate(customer, created.id), AuthorizationError);
+  await repo.deleteTemplate(sales, created.id);
+  assert.equal((await repo.listTemplates(sales)).length, 3);
+  await assert.rejects(() => repo.deleteTemplate(sales, created.id), /not found/i);
+});
+
+test('mock social inbox retries failed outbound messages and enforces RBAC', async () => {
+  mockDbStore.setSkipLatency(true);
+  mockDbStore.reset();
+  const authRepo = new MockAuthRepository();
+  const repo = new MockSocialInboxRepository();
+  const sales = await authRepo.login('sales.dhn1@alpona.bd', 'password123');
+  const customer = await authRepo.login('customer@alpona.bd', 'password123');
+  const db = mockDbStore.getDb();
+
+  db.socialMessages.push({
+    id: 'smsg-failed-1',
+    conversationId: 'conv-fb-001',
+    direction: 'OUTBOUND',
+    senderName: null,
+    senderExternalId: null,
+    body: 'Retry this failed reply',
+    attachmentUrl: null,
+    externalId: null,
+    providerMessageId: null,
+    status: 'FAILED',
+    errorMessage: 'Temporary Graph outage',
+    authorId: 'u-sales-1',
+    authorName: 'Rafiq Hasan',
+    createdAt: new Date().toISOString(),
+  });
+  db.socialMessages.push({
+    id: 'smsg-yt-failed',
+    conversationId: 'conv-yt-001',
+    direction: 'OUTBOUND',
+    senderName: null,
+    senderExternalId: null,
+    body: 'Failed on unsupported channel',
+    attachmentUrl: null,
+    externalId: null,
+    providerMessageId: null,
+    status: 'FAILED',
+    errorMessage: 'Not supported',
+    authorId: 'u-sales-1',
+    authorName: 'Rafiq Hasan',
+    createdAt: new Date().toISOString(),
+  });
+
+  await assert.rejects(
+    () => repo.retryMessage(customer, 'conv-fb-001', 'smsg-failed-1'),
+    AuthorizationError,
+  );
+  await assert.rejects(
+    () => repo.retryMessage(sales, 'conv-fb-001', 'smsg-missing'),
+    /not found/i,
+  );
+  await assert.rejects(
+    () => repo.retryMessage(sales, 'conv-fb-001', 'smsg-fb-001-1'),
+    /Only outbound/i,
+  );
+  await assert.rejects(
+    () => repo.retryMessage(sales, 'conv-yt-001', 'smsg-yt-failed'),
+    /not supported/i,
+  );
+
+  const retried = await repo.retryMessage(sales, 'conv-fb-001', 'smsg-failed-1');
+  assert.equal(retried.delivery, 'meta');
+  assert.equal(retried.message.id, 'smsg-failed-1');
+  assert.equal(retried.message.status, 'SENT');
+  assert.equal(retried.message.errorMessage, null);
+  assert.match(retried.message.providerMessageId ?? '', /^mock-out-/);
+  assert.equal(retried.message.body, 'Retry this failed reply');
+  assert.equal(retried.message.authorName, sales.user.name);
+  assert.equal(retried.conversation.status, 'IN_PROGRESS');
+  assert.equal(retried.conversation.awaitingReply, false);
+  assert.equal(retried.conversation.lastMessagePreview, 'Retry this failed reply');
+
+  await assert.rejects(
+    () => repo.retryMessage(sales, 'conv-fb-001', 'smsg-failed-1'),
+    /Only failed/i,
+  );
 });
 
 test('mock social inbox product lookup returns stock by outlet, variants and localized suggested replies', async () => {

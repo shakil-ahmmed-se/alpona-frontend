@@ -38,7 +38,6 @@ import {
   formatDeliveryZoneInfo,
 } from './productGalleryHelpers';
 import { ProductCareAndReviews, type ProductInfoTab } from './ProductCareAndReviews';
-import { getSeededProductReviews, loadUserProductReviews } from './productReviews';
 import { buildProductJsonLd } from './seoAndGrowthHelpers';
 import { ProductGallery } from './ProductGallery';
 import { SizeGuideModal } from './SizeGuideModal';
@@ -92,6 +91,7 @@ export function ProductDetailView({
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [activeInfoTab, setActiveInfoTab] = useState<ProductInfoTab>('reviews');
+  const [reviewCount, setReviewCount] = useState(0);
 
   const loadProduct = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -157,6 +157,26 @@ export function ProductDetailView({
   }, [detail?.product.slug, recordViewed]);
 
   useEffect(() => {
+    const productId = detail?.product.id;
+    if (!productId) {
+      setReviewCount(0);
+      return;
+    }
+    let cancelled = false;
+    void repositories.reviews
+      .listApproved(productId)
+      .then((rows) => {
+        if (!cancelled) setReviewCount(rows.length);
+      })
+      .catch(() => {
+        if (!cancelled) setReviewCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detail?.product.id]);
+
+  useEffect(() => {
     if (!detail || typeof document === 'undefined') return;
     const ld = {
       '@context': 'https://schema.org',
@@ -194,9 +214,6 @@ export function ProductDetailView({
       (sum, row) => sum + Math.max(0, row.onHand - row.reserved),
       0,
     );
-    const reviewCount =
-      getSeededProductReviews(detail.product.id, pName, detail.product.rating).length +
-      loadUserProductReviews(detail.product.id).length;
     const jsonLd = buildProductJsonLd({
       name: pName,
       description: locale === 'bn' ? detail.product.descriptionBn : detail.product.descriptionEn,
@@ -223,7 +240,7 @@ export function ProductDetailView({
       const existing = document.getElementById(scriptId);
       if (existing) existing.remove();
     };
-  }, [detail, locale, dict.brand.name]);
+  }, [detail, locale, dict.brand.name, reviewCount]);
 
   useEffect(() => {
     if (!detail?.product.slug || recentSlugs.length === 0) {

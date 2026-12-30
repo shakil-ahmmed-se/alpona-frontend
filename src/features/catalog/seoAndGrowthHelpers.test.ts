@@ -9,6 +9,7 @@ import { OrderPaymentStatus, type Order } from '../../shared/types/domain';
 import {
   buildProductJsonLd,
   computeLoyaltyPoints,
+  deriveLoyaltyTier,
   getFlashSaleCountdown,
   isValidNewsletterEmail,
 } from './seoAndGrowthHelpers';
@@ -64,6 +65,15 @@ describe('seoAndGrowthHelpers', () => {
     assert.equal(summary.points, 125);
     assert.equal(summary.tier, 'Silver');
     assert.equal(summary.nextTierPoints, 300);
+  });
+
+  it('derives loyalty tier boundaries from the ledger point balance', () => {
+    assert.deepEqual(deriveLoyaltyTier(0), { tier: 'Member', nextTierPoints: 100 });
+    assert.deepEqual(deriveLoyaltyTier(99), { tier: 'Member', nextTierPoints: 100 });
+    assert.deepEqual(deriveLoyaltyTier(100), { tier: 'Silver', nextTierPoints: 300 });
+    assert.deepEqual(deriveLoyaltyTier(299), { tier: 'Silver', nextTierPoints: 300 });
+    assert.deepEqual(deriveLoyaltyTier(300), { tier: 'Gold', nextTierPoints: null });
+    assert.deepEqual(deriveLoyaltyTier(-25), { tier: 'Member', nextTierPoints: 100 });
   });
 
   it('validates newsletter email addresses', () => {

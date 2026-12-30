@@ -591,6 +591,8 @@ export interface SocialConversation {
   lastMessageAt: string | null;
   lastMessagePreview: string | null;
   lastReplyAt: string | null;
+  /** True while the latest customer message is newer than the last staff reply. */
+  awaitingReply: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -633,6 +635,7 @@ export interface SocialListSummary {
   inProgress: number;
   resolved: number;
   unassigned: number;
+  awaitingReply: number;
 }
 
 export interface SocialListResult {
@@ -647,6 +650,7 @@ export interface SocialConversationFilters {
   /** Staff user id, 'UNASSIGNED', or 'ME'. */
   assignedTo?: string;
   query?: string;
+  awaitingReply?: boolean;
 }
 
 export interface SocialChannelStatus {
@@ -697,6 +701,21 @@ export interface SocialReplyResult {
   conversation: SocialConversation;
 }
 
+export interface SocialCannedReply {
+  id: string;
+  title: string;
+  body: string;
+  createdBy: string | null;
+  createdByName: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SocialCannedReplyInput {
+  title: string;
+  body: string;
+}
+
 export interface SocialProductVariant {
   id: string;
   sku: string;
@@ -722,4 +741,93 @@ export interface SocialProductMatch {
   colors: string[];
   variants: SocialProductVariant[];
   suggestedReply: string;
+}
+
+/* ── Reviews, returns/exchanges, newsletter, loyalty ───────────────────── */
+
+export interface Review {
+  id: string;
+  productId: string;
+  productName?: string;
+  productNameBn?: string;
+  customerId: string;
+  customerName: string;
+  rating: number;
+  comment: string;
+  photoUrls: string[];
+  sellerReply?: string;
+  isApproved: boolean;
+  verifiedPurchase: boolean;
+  createdAt: string;
+}
+
+export interface CreateReviewInput {
+  productId: string;
+  rating: number;
+  comment: string;
+  customerName?: string;
+  photoUrls?: string[];
+}
+
+export type ReturnRequestType = 'RETURN' | 'EXCHANGE';
+
+export const RETURN_REQUEST_STATUSES = [
+  'REQUESTED',
+  'UNDER_REVIEW',
+  'APPROVED',
+  'REJECTED',
+  'PICKUP_SCHEDULED',
+  'RECEIVED',
+  'REFUND_PENDING',
+  'REFUNDED',
+  'EXCHANGE_PENDING',
+  'EXCHANGED',
+  'CANCELLED',
+] as const;
+
+export type ReturnRequestStatus = (typeof RETURN_REQUEST_STATUSES)[number];
+
+export interface ReturnRequest {
+  id: string;
+  orderId: string;
+  orderNumber?: string;
+  customerId: string;
+  customerName?: string;
+  type: ReturnRequestType;
+  reason: string;
+  status: ReturnRequestStatus;
+  adminNotes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface CreateReturnRequestInput {
+  orderId: string;
+  reason: string;
+  requestType?: ReturnRequestType;
+}
+
+export interface NewsletterSubscriber {
+  id: string;
+  email: string;
+  createdAt: string;
+}
+
+export interface NewsletterSubscribeResult {
+  subscriber: NewsletterSubscriber;
+  alreadySubscribed: boolean;
+}
+
+export interface LoyaltyEntry {
+  id: string;
+  customerId: string;
+  points: number;
+  reason: string;
+  orderId?: string;
+  createdAt: string;
+}
+
+export interface LoyaltyAccount {
+  points: number;
+  entries: LoyaltyEntry[];
 }

@@ -13,12 +13,14 @@ import {
   CirclePlay,
   Copy,
   ExternalLink,
+  FileText,
   Info,
   Loader2,
   Lock,
   MapPin,
   MessageCircle,
   Music2,
+  Pencil,
   Phone,
   Plus,
   RefreshCw,
@@ -27,6 +29,7 @@ import {
   ShoppingBag,
   Sparkles,
   StickyNote,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useCan } from '../../app/authContext';
@@ -45,6 +48,7 @@ import {
   type Outlet,
   type Poisha,
   type SocialAccount,
+  type SocialCannedReply,
   type SocialChannel,
   type SocialConversation,
   type SocialConversationDetail,
@@ -56,10 +60,18 @@ import {
   type SocialStatus,
 } from '../../shared/types/domain';
 import type { SocialOrderPrefill } from './SocialPosOrderModal';
+import {
+  hasSocialTemplateVariables,
+  resolveSocialTemplate,
+  SOCIAL_TEMPLATE_VARIABLES,
+  SOCIAL_TEMPLATE_VARIABLE_LABELS,
+} from './socialTemplateVariables';
 
 type SocialDict = Record<string, string>;
 
 const REPLY_MAX = 2000;
+const TEMPLATE_TITLE_MAX = 80;
+const TEMPLATE_BODY_MAX = 2000;
 const NOTE_MAX = 3000;
 const CREATE_MESSAGE_MAX = 5000;
 const SUBJECT_MAX = 150;
@@ -70,7 +82,7 @@ const PRODUCT_LIMIT = 6;
 const EMPTY_LIST_RESULT: SocialListResult = {
   items: [],
   total: 0,
-  summary: { total: 0, new: 0, inProgress: 0, resolved: 0, unassigned: 0 },
+  summary: { total: 0, new: 0, inProgress: 0, resolved: 0, unassigned: 0, awaitingReply: 0 },
 };
 
 const BN_CHANNEL_LABELS: Record<SocialChannel, string> = {
@@ -257,6 +269,8 @@ interface BackOfficeSocialInboxProps {
   outlets: Outlet[];
   activeOutletId: string;
   onCreateOrder: (prefill: SocialOrderPrefill) => void;
+  /** Incremented by the shell after an order is created from a conversation. */
+  refreshSignal?: number;
 }
 
 export function BackOfficeSocialInbox({
@@ -264,6 +278,7 @@ export function BackOfficeSocialInbox({
   outlets,
   activeOutletId,
   onCreateOrder,
+  refreshSignal,
 }: BackOfficeSocialInboxProps) {
   const { locale, dict, formatPrice, formatCount } = useI18n();
   const t = dict.backoffice.socialInbox as unknown as SocialDict;
@@ -284,6 +299,7 @@ export function BackOfficeSocialInbox({
   const [channelFilter, setChannelFilter] = useState<SocialChannel | ''>('');
   const [statusFilter, setStatusFilter] = useState<SocialConversationStatus | ''>('');
   const [assigneeFilter, setAssigneeFilter] = useState('');
+  const [awaitingOnly, setAwaitingOnly] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [queryFilter, setQueryFilter] = useState('');
 
@@ -295,7 +311,16 @@ export function BackOfficeSocialInbox({
   const [channelCounts, setChannelCounts] = useState<Record<string, number>>({});
   const [statusCounts, setStatusCounts] = useState<Record<string, number>>({});
   const [countsTotal, setCountsTotal] = useState(0);
+  const [awaitingCount, setAwaitingCount] = useState(0);
   const [assignees, setAssignees] = useState<ContactAssignee[]>([]);
+
+  /* Canned reply templates */
+  const [templates, setTemplates] = useState<SocialCannedReply[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
+  const [templatesReloadKey, setTemplatesReloadKey] = useState(0);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [templatePick, setTemplatePick] = useState('');
 
   /* Selected thread */
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -308,6 +333,7 @@ export function BackOfficeSocialInbox({
   const [replyDraft, setReplyDraft] = useState('');
   const [replyLogOnly, setReplyLogOnly] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
+  const [retryingMessageId, setRetryingMessageId] = useState<string | null>(null);
   const [copiedReply, setCopiedReply] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [addingNote, setAddingNote] = useState(false);
@@ -322,13 +348,24 @@ export function BackOfficeSocialInbox({
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const threadScrollRef = useRef<HTMLDivElement | null>(null);
+  const threadPaneRef = useRef<HTMLDivElement | null>(null);
   const realtimeTimer = useRef<number | null>(null);
 
   const refreshAll = useCallback(() => {
     setReloadKey((k) => k + 1);
     setStatusReloadKey((k) => k + 1);
     setDetailReloadKey((k) => k + 1);
+    setTemplatesReloadKey((k) => k + 1);
   }, []);
+
+  /* Refresh when the shell reports a social order (and its timeline note) was created */
+  const refreshSignalRef = useRef(refreshSignal);
+  useEffect(() => {
+    if (refreshSignal === undefined || refreshSignal === refreshSignalRef.current) return;
+    refreshSignalRef.current = refreshSignal;
+    setReloadKey((k) => k + 1);
+    setDetailReloadKey((k) => k + 1);
+  }, [refreshSignal]);
 
   /* Debounce search input */
   useEffect(() => {
@@ -377,6 +414,28 @@ export function BackOfficeSocialInbox({
     };
   }, [canRead, session]);
 
+  /* Load canned reply templates */
+  useEffect(() => {
+    if (!canRead) return;
+    let alive = true;
+    setTemplatesLoading(true);
+    setTemplatesError(null);
+    repositories.socialInbox
+      .listTemplates(session)
+      .then((rows) => {
+        if (alive) setTemplates(rows);
+      })
+      .catch((err) => {
+        if (alive) setTemplatesError(friendlyError(err, t.templateError));
+      })
+      .finally(() => {
+        if (alive) setTemplatesLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [canRead, session, t, templatesReloadKey]);
+
   /* Load conversation queue */
   useEffect(() => {
     if (!canRead) return;
@@ -389,6 +448,7 @@ export function BackOfficeSocialInbox({
         status: statusFilter || undefined,
         assignedTo: assigneeFilter || undefined,
         query: queryFilter || undefined,
+        awaitingReply: awaitingOnly || undefined,
       })
       .then((res) => {
         if (alive) setListResult(res);
@@ -402,7 +462,17 @@ export function BackOfficeSocialInbox({
     return () => {
       alive = false;
     };
-  }, [canRead, channelFilter, statusFilter, assigneeFilter, queryFilter, reloadKey, session, t]);
+  }, [
+    canRead,
+    channelFilter,
+    statusFilter,
+    assigneeFilter,
+    awaitingOnly,
+    queryFilter,
+    reloadKey,
+    session,
+    t,
+  ]);
 
   /* Channel + status facet counts (independent of channel/status filters) */
   useEffect(() => {
@@ -412,6 +482,7 @@ export function BackOfficeSocialInbox({
       .listConversations(session, {
         assignedTo: assigneeFilter || undefined,
         query: queryFilter || undefined,
+        awaitingReply: awaitingOnly || undefined,
       })
       .then((res) => {
         if (!alive) return;
@@ -424,6 +495,7 @@ export function BackOfficeSocialInbox({
         setChannelCounts(byChannel);
         setStatusCounts(byStatus);
         setCountsTotal(res.items.length);
+        setAwaitingCount(res.items.filter((item) => item.awaitingReply).length);
       })
       .catch(() => {
         // Keep previous counts; the main queue error handles visibility.
@@ -431,7 +503,7 @@ export function BackOfficeSocialInbox({
     return () => {
       alive = false;
     };
-  }, [canRead, assigneeFilter, queryFilter, reloadKey, session]);
+  }, [canRead, assigneeFilter, awaitingOnly, queryFilter, reloadKey, session]);
 
   /* Load selected conversation */
   useEffect(() => {
@@ -462,11 +534,15 @@ export function BackOfficeSocialInbox({
     };
   }, [canRead, selectedId, detailReloadKey, session, t]);
 
-  /* Realtime refresh (webhook messages, replies from other staff) */
+  /* Realtime refresh (webhook messages, replies, templates from other staff) */
   useEffect(() => {
     if (!canRead) return;
     return subscribeRealtimeEvents((evt) => {
       if (evt.type !== 'social:updated') return;
+      const action = typeof evt.payload?.action === 'string' ? evt.payload.action : '';
+      if (action.startsWith('template_')) {
+        setTemplatesReloadKey((k) => k + 1);
+      }
       if (realtimeTimer.current) window.clearTimeout(realtimeTimer.current);
       realtimeTimer.current = window.setTimeout(() => {
         setReloadKey((k) => k + 1);
@@ -490,8 +566,19 @@ export function BackOfficeSocialInbox({
     setNoteDraft('');
     setBanner(null);
     setSendingReply(false);
+    setRetryingMessageId(null);
     setAddingNote(false);
     setUpdating(null);
+  }, [selectedId]);
+
+  /* On narrow screens the queue is replaced by the thread; bring it into view. */
+  useEffect(() => {
+    if (!selectedId) return;
+    if (typeof window === 'undefined' || window.innerWidth >= 1024) return;
+    const handle = window.setTimeout(() => {
+      threadPaneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+    return () => window.clearTimeout(handle);
   }, [selectedId]);
 
   const activeDetail = detail && detail.conversation.id === selectedId ? detail : null;
@@ -532,6 +619,7 @@ export function BackOfficeSocialInbox({
     setChannelFilter('');
     setStatusFilter('');
     setAssigneeFilter('');
+    setAwaitingOnly(false);
     setSearchInput('');
     setQueryFilter('');
   };
@@ -654,6 +742,49 @@ export function BackOfficeSocialInbox({
     }
   };
 
+  const handleRetryMessage = async (messageId: string) => {
+    if (!activeDetail || !canUpdate || retryingMessageId) return;
+    const convId = activeDetail.conversation.id;
+    setBanner(null);
+    setRetryingMessageId(messageId);
+    try {
+      const res = await repositories.socialInbox.retryMessage(session, convId, messageId);
+      setDetail((prev) => {
+        if (!prev || prev.conversation.id !== convId) return prev;
+        return {
+          ...prev,
+          conversation: res.conversation,
+          messages: prev.messages.map((m) => (m.id === res.message.id ? res.message : m)),
+        };
+      });
+      setBanner({ tone: 'success', text: t.retryDone });
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      setBanner({ tone: 'error', text: friendlyError(err, t.retryFailed) });
+      setDetailReloadKey((k) => k + 1);
+      setReloadKey((k) => k + 1);
+    } finally {
+      setRetryingMessageId(null);
+    }
+  };
+
+  /* Insert a canned reply template into the composer draft (variables resolved) */
+  const applyTemplate = (template: SocialCannedReply) => {
+    const resolved = resolveSocialTemplate(template.body, {
+      customerName: activeDetail?.conversation.customerName,
+      agentName: session.user.name,
+      storeName: 'Alpona',
+    });
+    setReplyDraft((prev) => {
+      const base = prev.trimEnd();
+      const next = base ? `${base}\n${resolved}` : resolved;
+      return next.slice(0, REPLY_MAX);
+    });
+    setCopiedReply(false);
+    setBanner(null);
+    window.setTimeout(() => composerRef.current?.focus(), 0);
+  };
+
   const handleCopyReply = async () => {
     const text = replyDraft.trim();
     if (!text) {
@@ -766,7 +897,11 @@ export function BackOfficeSocialInbox({
       { value: 'RESOLVED', label: t.statusResolved, count: statusCounts.RESOLVED ?? 0 },
     ];
   const hasActiveFilters =
-    channelFilter !== '' || statusFilter !== '' || assigneeFilter !== '' || queryFilter !== '';
+    channelFilter !== '' ||
+    statusFilter !== '' ||
+    assigneeFilter !== '' ||
+    awaitingOnly ||
+    queryFilter !== '';
   const assigneeMissingFromList =
     assigneeFilter &&
     assigneeFilter !== 'ME' &&
@@ -1083,7 +1218,7 @@ export function BackOfficeSocialInbox({
               <div
                 role="group"
                 aria-label={t.channelLabel}
-                className="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5"
+                className="flex flex-wrap gap-1.5"
               >
                 <button
                   type="button"
@@ -1142,6 +1277,24 @@ export function BackOfficeSocialInbox({
                     </button>
                   );
                 })}
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  aria-pressed={awaitingOnly}
+                  onClick={() => setAwaitingOnly((v) => !v)}
+                  title={t.awaitingReplyHint}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    awaitingOnly
+                      ? 'border-wine bg-wine text-white'
+                      : 'border-wine/40 bg-canvas text-wine hover:border-wine hover:bg-wine/5'
+                  }`}
+                >
+                  <MessageCircle className="h-3 w-3" aria-hidden="true" />
+                  {t.awaitingReply}
+                  <span className="tabular-nums opacity-80">{formatCount(awaitingCount)}</span>
+                </button>
               </div>
 
               <div>
@@ -1262,6 +1415,11 @@ export function BackOfficeSocialInbox({
                             </span>
                             <StatusPill status={item.status} t={t} />
                             {item.source === 'MANUAL' && <span>{t.sourceManual}</span>}
+                            {item.awaitingReply && (
+                              <span className="inline-flex items-center rounded-full border border-wine/30 bg-wine/5 px-1.5 py-0.5 text-[10px] font-medium text-wine">
+                                {t.awaitingReply}
+                              </span>
+                            )}
                           </span>
                           <span className="line-clamp-2 block text-xs leading-relaxed text-secondary">
                             {preview}
@@ -1282,7 +1440,10 @@ export function BackOfficeSocialInbox({
         </aside>
 
         {/* Thread + supporting panels */}
-        <div className={`min-w-0 w-full flex-1 ${selectedId ? '' : 'hidden lg:block'}`}>
+        <div
+          ref={threadPaneRef}
+          className={`min-w-0 w-full flex-1 scroll-mt-24 ${selectedId ? '' : 'hidden lg:block'}`}
+        >
           {!selectedId ? (
             <section className="bo-card hidden min-h-[420px] flex-col items-center justify-center gap-3 p-8 text-center lg:flex">
               <span className="flex h-12 w-12 items-center justify-center rounded-full border border-line bg-surface text-secondary">
@@ -1366,6 +1527,11 @@ export function BackOfficeSocialInbox({
                             ? t.sourceWebhook
                             : t.sourceManual}
                         </span>
+                        {activeDetail.conversation.awaitingReply && (
+                          <span className="inline-flex items-center rounded-full border border-wine/30 bg-wine/5 px-1.5 py-0.5 text-[10px] font-medium text-wine">
+                            {t.awaitingReply}
+                          </span>
+                        )}
                         {activeDetail.conversation.customerHandle && (
                           <span className="break-all">
                             {activeDetail.conversation.customerHandle}
@@ -1487,7 +1653,19 @@ export function BackOfficeSocialInbox({
                   ) : (
                     <ol className="space-y-3" aria-label={t.threadLabel}>
                       {activeDetail.messages.map((msg) => (
-                        <MessageBubble key={msg.id} msg={msg} locale={locale} t={t} />
+                        <MessageBubble
+                          key={msg.id}
+                          msg={msg}
+                          locale={locale}
+                          t={t}
+                          onRetry={
+                            canUpdate && msg.direction === 'OUTBOUND' && msg.status === 'FAILED'
+                              ? () => void handleRetryMessage(msg.id)
+                              : undefined
+                          }
+                          retrying={retryingMessageId === msg.id}
+                          retryDisabled={retryingMessageId !== null && retryingMessageId !== msg.id}
+                        />
                       ))}
                     </ol>
                   )}
@@ -1509,6 +1687,47 @@ export function BackOfficeSocialInbox({
                             .replace('{count}', String(replyDraft.length))
                             .replace('{max}', String(REPLY_MAX))}
                         </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label htmlFor="social-template-pick" className="sr-only">
+                          {t.templatePickerLabel}
+                        </label>
+                        <select
+                          id="social-template-pick"
+                          value={templatePick}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            setTemplatePick('');
+                            const tpl = templates.find((item) => item.id === id);
+                            if (tpl) applyTemplate(tpl);
+                          }}
+                          disabled={templatesLoading || templates.length === 0}
+                          aria-label={t.templatePickerLabel}
+                          className="field-input w-auto max-w-[220px] py-1 text-xs"
+                        >
+                          <option value="">
+                            {templatesLoading
+                              ? t.templatesLoading
+                              : templates.length === 0
+                                ? t.noTemplates
+                                : t.templatePickerPlaceholder}
+                          </option>
+                          {templates.map((tpl) => (
+                            <option key={tpl.id} value={tpl.id}>
+                              {tpl.title}
+                            </option>
+                          ))}
+                        </select>
+                        {canUpdate && (
+                          <button
+                            type="button"
+                            onClick={() => setTemplatesOpen(true)}
+                            className="btn btn-secondary btn-sm"
+                          >
+                            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                            {t.manageTemplates}
+                          </button>
+                        )}
                       </div>
                       <textarea
                         id="social-reply"
@@ -1680,6 +1899,7 @@ export function BackOfficeSocialInbox({
           setChannelFilter('');
           setStatusFilter('');
           setAssigneeFilter('');
+          setAwaitingOnly(false);
           setSearchInput('');
           setQueryFilter('');
           setReloadKey((k) => k + 1);
@@ -1691,6 +1911,20 @@ export function BackOfficeSocialInbox({
           }
         }}
       />
+
+      <TemplatesModal
+        open={templatesOpen}
+        session={session}
+        locale={locale}
+        t={t}
+        dict={dict}
+        templates={templates}
+        loading={templatesLoading}
+        loadError={templatesError}
+        previewCustomerName={activeDetail?.conversation.customerName ?? ''}
+        onClose={() => setTemplatesOpen(false)}
+        onChanged={() => setTemplatesReloadKey((k) => k + 1)}
+      />
     </div>
   );
 }
@@ -1701,10 +1935,16 @@ function MessageBubble({
   msg,
   locale,
   t,
+  onRetry,
+  retrying = false,
+  retryDisabled = false,
 }: {
   msg: SocialMessage;
   locale: Locale;
   t: SocialDict;
+  onRetry?: () => void;
+  retrying?: boolean;
+  retryDisabled?: boolean;
 }) {
   const outbound = msg.direction === 'OUTBOUND';
   const attachment = msg.attachmentUrl && /^https?:\/\//i.test(msg.attachmentUrl) ? msg.attachmentUrl : null;
@@ -1761,10 +2001,29 @@ function MessageBubble({
             >
               {badgeLabel}
             </span>
-            {msg.status === 'FAILED' && msg.errorMessage && (
-              <p className="break-words text-[11px] leading-relaxed text-error">
-                {msg.errorMessage}
-              </p>
+            {msg.status === 'FAILED' && (msg.errorMessage || onRetry) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {msg.errorMessage && (
+                  <p className="break-words text-[11px] leading-relaxed text-error">
+                    {msg.errorMessage}
+                  </p>
+                )}
+                {onRetry && (
+                  <button
+                    type="button"
+                    onClick={onRetry}
+                    disabled={retrying || retryDisabled}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    {retrying ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    {retrying ? t.retryingSend : t.retrySend}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1963,6 +2222,12 @@ function ProductLookupPanel({
                         src={image}
                         alt=""
                         loading="lazy"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                        onLoad={(e) => {
+                          e.currentTarget.style.display = '';
+                        }}
                         className="h-14 w-12 shrink-0 rounded border border-line object-cover"
                       />
                     )}
@@ -2289,6 +2554,414 @@ function NewConversationModal({
             </button>
           </div>
         </form>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------- templates modal ----------------------------- */
+
+interface TemplatesModalProps {
+  open: boolean;
+  session: AuthContext;
+  locale: Locale;
+  t: SocialDict;
+  dict: LocaleDict;
+  templates: SocialCannedReply[];
+  loading: boolean;
+  loadError: string | null;
+  previewCustomerName: string;
+  onClose: () => void;
+  onChanged: () => void;
+}
+
+function TemplatesModal({
+  open,
+  session,
+  locale,
+  t,
+  dict,
+  templates,
+  loading,
+  loadError,
+  previewCustomerName,
+  onClose,
+  onChanged,
+}: TemplatesModalProps) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+
+  const busy = saving || deletingId !== null;
+
+  const resetForm = () => {
+    setEditingId(null);
+    setTitle('');
+    setBody('');
+    setFormError(null);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setEditingId(null);
+    setTitle('');
+    setBody('');
+    setSaving(false);
+    setDeletingId(null);
+    setConfirmDeleteId(null);
+    setFormError(null);
+    setNote(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, busy, onClose]);
+
+  if (!open) return null;
+
+  const startEdit = (tpl: SocialCannedReply) => {
+    setEditingId(tpl.id);
+    setTitle(tpl.title);
+    setBody(tpl.body);
+    setFormError(null);
+    setNote(null);
+    setConfirmDeleteId(null);
+  };
+
+  const handleSave = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    const nextTitle = title.trim();
+    const nextBody = body.trim();
+    if (!nextTitle || !nextBody) {
+      setFormError(t.templateRequired);
+      return;
+    }
+    if (nextTitle.length > TEMPLATE_TITLE_MAX || nextBody.length > TEMPLATE_BODY_MAX) {
+      setFormError(t.templateRequired);
+      return;
+    }
+    setSaving(true);
+    setFormError(null);
+    setNote(null);
+    try {
+      if (editingId) {
+        await repositories.socialInbox.updateTemplate(session, editingId, {
+          title: nextTitle,
+          body: nextBody,
+        });
+        setNote(t.templateUpdated);
+      } else {
+        await repositories.socialInbox.createTemplate(session, {
+          title: nextTitle,
+          body: nextBody,
+        });
+        setNote(t.templateCreated);
+      }
+      resetForm();
+      onChanged();
+    } catch (err) {
+      setFormError(friendlyError(err, t.templateError));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (busy) return;
+    setDeletingId(id);
+    setFormError(null);
+    setNote(null);
+    try {
+      await repositories.socialInbox.deleteTemplate(session, id);
+      if (editingId === id) resetForm();
+      setConfirmDeleteId(null);
+      setNote(t.templateDeleted);
+      onChanged();
+    } catch (err) {
+      setFormError(friendlyError(err, t.templateDeleteError));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-stone-900/60 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="social-templates-title"
+      onClick={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <div
+        className="my-8 w-full max-w-2xl space-y-5 rounded-xl border border-line bg-canvas p-5 shadow-xl sm:p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-line pb-4">
+          <div>
+            <h2
+              id="social-templates-title"
+              className="font-sans text-lg font-semibold text-primary"
+            >
+              {t.templatesTitle}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-secondary">{t.templatesHint}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={busy}
+            aria-label={t.close}
+            className="btn btn-ghost btn-sm shrink-0 px-2"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {note && (
+          <div
+            role="status"
+            className="flex items-start gap-2.5 border border-success-line bg-success-soft p-3 text-xs text-success"
+          >
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="break-words">{note}</span>
+          </div>
+        )}
+        {formError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 border border-error-line bg-error-soft p-3 text-xs text-error"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="break-words">{formError}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSave} className="space-y-3">
+          <div>
+            <label htmlFor="social-tpl-title" className="field-label">
+              {t.templateTitleLabel}
+            </label>
+            <input
+              id="social-tpl-title"
+              type="text"
+              maxLength={TEMPLATE_TITLE_MAX}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={t.templateTitlePlaceholder}
+              className="field-input"
+            />
+          </div>
+          <div>
+            <label htmlFor="social-tpl-body" className="field-label">
+              {t.templateBodyLabel}
+            </label>
+            <textarea
+              id="social-tpl-body"
+              rows={3}
+              maxLength={TEMPLATE_BODY_MAX}
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              placeholder={t.templateBodyPlaceholder}
+              className="field-input resize-y"
+            />
+            <p className="mt-1 text-right text-[11px] tabular-nums text-secondary">
+              {body.length} / {TEMPLATE_BODY_MAX}
+            </p>
+          </div>
+          <div className="space-y-2 rounded-lg border border-line bg-surface p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-secondary">
+                {t.templateVariablesHint}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {SOCIAL_TEMPLATE_VARIABLES.map((variable) => (
+                <button
+                  key={variable}
+                  type="button"
+                  title={t.templateInsertVariable}
+                  disabled={busy}
+                  onClick={() =>
+                    setBody((prev) => {
+                      const token = SOCIAL_TEMPLATE_VARIABLE_LABELS[variable];
+                      const base = prev.trimEnd();
+                      const next = base ? `${base} ${token}` : token;
+                      return next.slice(0, TEMPLATE_BODY_MAX);
+                    })
+                  }
+                  className="cursor-pointer rounded-full border border-line bg-canvas px-2 py-0.5 font-mono text-[10px] text-secondary transition-colors hover:border-wine hover:text-wine disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {SOCIAL_TEMPLATE_VARIABLE_LABELS[variable]}
+                </button>
+              ))}
+            </div>
+            {hasSocialTemplateVariables(body) && (
+              <div className="border-t border-line pt-2">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-secondary">
+                  {t.templatePreview}
+                </p>
+                <p className="mt-1 whitespace-pre-line break-words text-xs leading-relaxed text-primary">
+                  {resolveSocialTemplate(body, {
+                    customerName: previewCustomerName,
+                    agentName: session.user.name,
+                    storeName: 'Alpona',
+                  })}
+                </p>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="submit" disabled={busy} className="btn btn-primary btn-sm">
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : editingId ? (
+                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {saving
+                ? t.templateSaving
+                : editingId
+                  ? t.templateSaveChanges
+                  : t.templateSave}
+            </button>
+            {editingId && (
+              <button
+                type="button"
+                onClick={resetForm}
+                disabled={busy}
+                className="btn btn-secondary btn-sm"
+              >
+                {t.templateCancelEdit}
+              </button>
+            )}
+          </div>
+        </form>
+
+        <div className="space-y-2 border-t border-line pt-4">
+          {loading && templates.length === 0 ? (
+            <p className="flex items-center gap-2 text-xs text-secondary">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              {t.templatesLoading}
+            </p>
+          ) : loadError && templates.length === 0 ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 border border-error-line bg-error-soft p-3 text-xs text-error"
+            >
+              <span className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {loadError}
+              </span>
+              <button type="button" onClick={onChanged} className="btn btn-secondary btn-sm">
+                {dict.actions.retry}
+              </button>
+            </div>
+          ) : templates.length === 0 ? (
+            <p className="py-4 text-center text-xs text-secondary">{t.noTemplates}</p>
+          ) : (
+            <ul className="max-h-[40vh] space-y-2 overflow-y-auto pr-1">
+              {templates.map((tpl) => {
+                const editing = editingId === tpl.id;
+                const confirming = confirmDeleteId === tpl.id;
+                return (
+                  <li
+                    key={tpl.id}
+                    className={`rounded-lg border px-3 py-2.5 ${
+                      editing ? 'border-wine/50 bg-surface' : 'border-line bg-surface'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-sm font-medium text-primary">{tpl.title}</p>
+                        <p className="whitespace-pre-line break-words text-xs leading-relaxed text-secondary">
+                          {tpl.body}
+                        </p>
+                        <p className="text-[11px] text-secondary">
+                          {tpl.createdByName || '—'} ·{' '}
+                          <time dateTime={tpl.updatedAt}>
+                            {formatDateTime(tpl.updatedAt, locale)}
+                          </time>
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {confirming ? (
+                          <>
+                            <span className="text-[11px] text-error">
+                              {t.templateDeleteConfirm}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(tpl.id)}
+                              disabled={busy}
+                              className="btn btn-primary btn-sm"
+                            >
+                              {deletingId === tpl.id ? (
+                                <Loader2
+                                  className="h-3.5 w-3.5 animate-spin"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              )}
+                              {t.templateDelete}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              disabled={busy}
+                              className="btn btn-secondary btn-sm"
+                            >
+                              {t.templateCancelEdit}
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startEdit(tpl)}
+                              disabled={busy}
+                              className="btn btn-secondary btn-sm"
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              {t.templateEdit}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteId(tpl.id);
+                                setNote(null);
+                                setFormError(null);
+                              }}
+                              disabled={busy}
+                              className="btn btn-ghost btn-sm text-error"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              {t.templateDelete}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
       </div>
     </div>
   );

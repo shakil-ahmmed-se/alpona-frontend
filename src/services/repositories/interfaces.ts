@@ -18,11 +18,16 @@ import type {
   Coupon,
   Campaign,
   CampaignCreateInput,
+  CreateReturnRequestInput,
+  CreateReviewInput,
   Customer,
   CustomerAddress,
   DeliveryZone,
   InventoryItem,
   Invoice,
+  LoyaltyAccount,
+  NewsletterSubscribeResult,
+  NewsletterSubscriber,
   Order,
   OrderChannel,
   OrderFulfillmentStatus,
@@ -33,9 +38,14 @@ import type {
   Product,
   ProductImage,
   Refund,
+  ReturnRequest,
+  ReturnRequestStatus,
+  Review,
   Role,
   Shipment,
   SocialAccount,
+  SocialCannedReply,
+  SocialCannedReplyInput,
   SocialChannel,
   SocialConversation,
   SocialConversationDetail,
@@ -228,6 +238,44 @@ export interface CustomerRepository {
     input: CustomerAddressInput,
   ): Promise<CustomerAddress>;
   deleteAddress(auth: AuthContext, addressId: string): Promise<void>;
+  /** Loyalty ledger for the signed-in customer (GET /loyalty/me). */
+  getLoyalty(auth: AuthContext): Promise<LoyaltyAccount>;
+}
+
+export interface ReviewAdminFilters {
+  /** 'pending' (hidden/unapproved), 'approved', or undefined for all. */
+  status?: 'pending' | 'approved' | 'all';
+  productId?: string;
+}
+
+export interface ReviewRepository {
+  /** Public storefront list: approved reviews only. */
+  listApproved(productId?: string): Promise<Review[]>;
+  /** Staff moderation list (requires `reviews:moderate`). */
+  listAdmin(auth: AuthContext, filters?: ReviewAdminFilters): Promise<Review[]>;
+  create(auth: AuthContext, input: CreateReviewInput): Promise<Review>;
+  setApproval(auth: AuthContext, id: string, isApproved: boolean): Promise<Review>;
+  reply(auth: AuthContext, id: string, reply: string): Promise<Review>;
+  remove(auth: AuthContext, id: string): Promise<void>;
+}
+
+export interface ReturnRepository {
+  /** Customers receive their own requests; staff receive outlet-scoped queues. */
+  list(auth: AuthContext): Promise<ReturnRequest[]>;
+  create(auth: AuthContext, input: CreateReturnRequestInput): Promise<ReturnRequest>;
+  updateStatus(
+    auth: AuthContext,
+    id: string,
+    status: ReturnRequestStatus,
+    adminNotes?: string,
+  ): Promise<ReturnRequest>;
+}
+
+export interface NewsletterRepository {
+  /** Public subscribe; `alreadySubscribed` is true for repeat subscribers. */
+  subscribe(email: string): Promise<NewsletterSubscribeResult>;
+  listAdmin(auth: AuthContext): Promise<NewsletterSubscriber[]>;
+  removeAdmin(auth: AuthContext, id: string): Promise<void>;
 }
 
 export interface CustomerAddressInput {
@@ -406,6 +454,22 @@ export interface SocialInboxRepository {
     message: string,
     options?: { logOnly?: boolean },
   ): Promise<SocialReplyResult>;
+  retryMessage(
+    auth: AuthContext,
+    conversationId: string,
+    messageId: string,
+  ): Promise<SocialReplyResult>;
+  listTemplates(auth: AuthContext): Promise<SocialCannedReply[]>;
+  createTemplate(
+    auth: AuthContext,
+    input: SocialCannedReplyInput,
+  ): Promise<SocialCannedReply>;
+  updateTemplate(
+    auth: AuthContext,
+    id: string,
+    patch: Partial<SocialCannedReplyInput>,
+  ): Promise<SocialCannedReply>;
+  deleteTemplate(auth: AuthContext, id: string): Promise<void>;
   searchProducts(
     auth: AuthContext,
     query: string,

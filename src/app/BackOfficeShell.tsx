@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   BarChart3,
@@ -14,6 +14,7 @@ import {
   Megaphone,
   MessageSquare,
   Package,
+  RotateCcw,
   ScrollText,
   Settings,
   ShoppingBag,
@@ -35,6 +36,7 @@ import { BackOfficeSocialInbox } from '../features/backoffice/BackOfficeSocialIn
 import { BackOfficeOrdersView } from '../features/backoffice/BackOfficeOrdersView';
 import { BackOfficeOverview } from '../features/backoffice/BackOfficeOverview';
 import { BackOfficeReportsView } from '../features/backoffice/BackOfficeReportsView';
+import { BackOfficeReturnsView } from '../features/backoffice/BackOfficeReturnsView';
 import { BackOfficePaymentsView } from '../features/backoffice/BackOfficePaymentsView';
 import { BackOfficeSettingsView } from '../features/backoffice/BackOfficeSettingsView';
 import { BackOfficeTransfersView } from '../features/backoffice/BackOfficeTransfersView';
@@ -42,6 +44,7 @@ import { formatOutletNames } from '../features/backoffice/backofficePagination';
 import { SocialPosOrderModal, type SocialOrderPrefill } from '../features/backoffice/SocialPosOrderModal';
 import { OrderInvoiceModal } from '../features/checkout/OrderInvoiceModal';
 import { repositories } from '../services/repositories';
+import { subscribeRealtimeEvents } from '../services/realtime/eventStream';
 import type { OrderTrackingBundle, PlatformSettings } from '../services/repositories/interfaces';
 import { ErrorBanner, Forbidden403View } from '../shared/ui/Primitives';
 import {
@@ -65,6 +68,7 @@ import {
 type BackOfficeTab =
   | 'overview'
   | 'orders'
+  | 'returns'
   | 'catalog'
   | 'inventory'
   | 'transfers'
@@ -85,7 +89,7 @@ interface BackOfficeShellProps {
 }
 
 const VALID_TABS: BackOfficeTab[] = [
-  'overview', 'orders', 'catalog', 'inventory', 'transfers', 'customers',
+  'overview', 'orders', 'returns', 'catalog', 'inventory', 'transfers', 'customers',
   'marketing', 'campaigns', 'cms', 'messages', 'social', 'reports', 'payments', 'audit', 'settings',
 ];
 
@@ -104,8 +108,8 @@ interface NavGroup {
 }
 
 export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellProps) {
-  const { session, activeOutletId, setActiveOutletId, handleApiError } = useAuth();
-  const { locale, dict } = useI18n();
+  const { session, activeOutletId, setActiveOutletId, handleApiError, loading: authLoading } = useAuth();
+  const { locale, dict, formatCount } = useI18n();
 
   const initialTabValid = initialTab && VALID_TABS.includes(initialTab as BackOfficeTab)
     ? (initialTab as BackOfficeTab)
@@ -140,6 +144,9 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
   const [posModalOpen, setPosModalOpen] = useState(false);
   const [posPrefill, setPosPrefill] = useState<SocialOrderPrefill | null>(null);
   const [createdInvoiceBundle, setCreatedInvoiceBundle] = useState<OrderTrackingBundle | null>(null);
+  const [socialAwaiting, setSocialAwaiting] = useState(0);
+  const [socialRefreshSignal, setSocialRefreshSignal] = useState(0);
+  const socialBadgeTimer = useRef<number | null>(null);
 
   const canOrders = useCan('order:read:outlet');
   const canCatalogManage = useCan('catalog:update');
@@ -153,10 +160,12 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
   const canAudit = useCan('audit:read');
   const canSettings = useCan('settings:payments:manage');
   const canUsersManage = useCan('settings:users:manage');
+  const socialInboxT = dict.backoffice.socialInbox as unknown as Record<string, string>;
 
   const navItems: NavItem[] = [
     { id: 'overview', label: dict.backoffice.overview, allowed: true, permission: 'report:view:sales_own', icon: LayoutDashboard },
     { id: 'orders', label: dict.backoffice.orders, allowed: canOrders, permission: 'order:read:outlet', icon: ClipboardList },
+    { id: 'returns', label: locale === 'bn' ? 'রিটার্ন ও এক্সচেঞ্জ' : 'Returns & Exchanges', allowed: canOrders, permission: 'order:read:outlet', icon: RotateCcw },
     { id: 'catalog', label: dict.backoffice.catalog, allowed: canCatalogManage, permission: 'catalog:update', icon: ShoppingBag },
     { id: 'inventory', label: dict.backoffice.inventory, allowed: canInventory, permission: 'inventory:read:outlet', icon: Package },
     { id: 'transfers', label: dict.backoffice.transfers, allowed: canTransfers, permission: 'inventory:transfer:request', icon: ArrowLeftRight },
@@ -174,11 +183,46 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
 
   const navGroups: NavGroup[] = [
     { key: 'workspace', label: null, ids: ['overview'] },
-    { key: 'sales', label: dict.backoffice.navGroups.sales, ids: ['orders', 'customers', 'messages', 'social'] },
+    { key: 'sales', label: dict.backoffice.navGroups.sales, ids: ['orders', 'returns', 'customers', 'messages', 'social'] },
     { key: 'catalog', label: dict.backoffice.navGroups.catalog, ids: ['catalog', 'cms', 'inventory', 'transfers'] },
     { key: 'insights', label: dict.backoffice.navGroups.insights, ids: ['marketing', 'campaigns', 'reports', 'payments'] },
     { key: 'admin', label: dict.backoffice.navGroups.admin, ids: ['audit', 'settings'] },
   ];
+
+  /* Live "needs reply" count shown on the Social Inbox navigation item */
+  const loadSocialAwaiting = useCallback(async () => {
+    if (!session || session.user.role === Role.Customer || !canMessages) {
+      setSocialAwaiting(0);
+      return;
+    }
+    try {
+      const res = await repositories.socialInbox.listConversations(session, {
+        awaitingReply: true,
+      });
+      setSocialAwaiting(res.summary.awaitingReply);
+    } catch {
+      // Non-blocking: keep the last known count if the inbox is temporarily unavailable.
+    }
+  }, [session, canMessages]);
+
+  useEffect(() => {
+    void loadSocialAwaiting();
+  }, [loadSocialAwaiting, tab]);
+
+  useEffect(() => {
+    if (!session || session.user.role === Role.Customer || !canMessages) return;
+    const unsubscribe = subscribeRealtimeEvents((evt) => {
+      if (evt.type !== 'social:updated') return;
+      if (socialBadgeTimer.current) window.clearTimeout(socialBadgeTimer.current);
+      socialBadgeTimer.current = window.setTimeout(() => {
+        void loadSocialAwaiting();
+      }, 500);
+    });
+    return () => {
+      unsubscribe();
+      if (socialBadgeTimer.current) window.clearTimeout(socialBadgeTimer.current);
+    };
+  }, [session, canMessages, loadSocialAwaiting]);
 
   const loadScopedData = useCallback(async () => {
     if (!session || session.user.role === Role.Customer) return;
@@ -323,10 +367,14 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
   const activeNavAllowed = navItems.find((n) => n.id === tab)?.allowed ?? false;
 
   useEffect(() => {
+    // Wait for the session to hydrate: permissions are all false while it is
+    // loading, and falling back too early would discard deep links such as
+    // /backoffice/social.
+    if (authLoading || !session) return;
     if (!activeNavAllowed && tab !== 'overview') {
       setTab('overview');
     }
-  }, [activeNavAllowed, tab]);
+  }, [authLoading, session, activeNavAllowed, tab]);
 
   if (!session || session.user.role === Role.Customer) {
     return (
@@ -355,6 +403,24 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
   const renderNavButton = (item: NavItem, variant: 'desktop' | 'mobile') => {
     const Icon = item.icon;
     const isActive = tab === item.id;
+    const badgeCount = item.id === 'social' ? socialAwaiting : 0;
+    const badgeText = badgeCount > 99 ? '99+' : formatCount(badgeCount);
+    const awaitingLabel = socialInboxT.awaitingReply ?? 'Needs reply';
+    const badge = badgeCount > 0 ? (
+      <>
+        <span
+          className={`inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-full bg-wine px-1 text-[10px] font-semibold leading-4 tabular-nums text-white ${
+            variant === 'desktop' ? 'ml-auto' : ''
+          }`}
+          aria-hidden="true"
+        >
+          {badgeText}
+        </span>
+        <span className="sr-only">
+          ({awaitingLabel}: {formatCount(badgeCount)})
+        </span>
+      </>
+    ) : null;
     if (variant === 'mobile') {
       return (
         <button
@@ -362,7 +428,7 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
           type="button"
           onClick={() => setTab(item.id)}
           aria-current={isActive ? 'page' : undefined}
-          className={`flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`relative flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
             isActive
               ? 'border-ink bg-ink text-ivory'
               : 'border-line bg-canvas text-secondary hover:border-line-strong hover:text-primary'
@@ -370,6 +436,7 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
         >
           <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{item.label}</span>
+          {badge}
         </button>
       );
     }
@@ -393,6 +460,7 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
           aria-hidden="true"
         />
         <span className="truncate">{item.label}</span>
+        {badge}
       </button>
     );
   };
@@ -577,6 +645,8 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
               />
             )}
 
+            {tab === 'returns' && <BackOfficeReturnsView />}
+
             {tab === 'marketing' && (
               <BackOfficeMarketingView products={products} />
             )}
@@ -597,6 +667,7 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
                 session={session}
                 outlets={outlets}
                 activeOutletId={activeOutletId}
+                refreshSignal={socialRefreshSignal}
                 onCreateOrder={(prefill) => {
                   setPosPrefill(prefill);
                   setPosModalOpen(true);
@@ -655,7 +726,9 @@ export function BackOfficeShell({ onNavigateAuth, initialTab }: BackOfficeShellP
         prefill={posPrefill}
         onOrderCreated={async (bundle) => {
           setPosModalOpen(false);
+          const hadConversation = Boolean(posPrefill?.sourceConversationId);
           setPosPrefill(null);
+          if (hadConversation) setSocialRefreshSignal((n) => n + 1);
           await loadScopedData();
           setCreatedInvoiceBundle(bundle);
         }}

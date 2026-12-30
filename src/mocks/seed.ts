@@ -23,6 +23,8 @@ import {
   type DeliveryZone,
   type InventoryItem,
   type Invoice,
+  type LoyaltyEntry,
+  type NewsletterSubscriber,
   type Notification,
   type Order,
   type Outlet,
@@ -30,8 +32,11 @@ import {
   type Product,
   type ProductImage,
   type Refund,
+  type ReturnRequest,
+  type Review,
   type Shipment,
   type SocialAccount,
+  type SocialCannedReply,
   type SocialConversation,
   type SocialMessage,
   type SocialNote,
@@ -80,7 +85,12 @@ export interface MockDatabase {
   socialConversations: SocialConversation[];
   socialMessages: SocialMessage[];
   socialNotes: SocialNote[];
+  socialTemplates: SocialCannedReply[];
   wishlists: WishlistItem[];
+  reviews: Review[];
+  returnRequests: ReturnRequest[];
+  newsletterSubscribers: NewsletterSubscriber[];
+  loyaltyLedger: LoyaltyEntry[];
   settings: {
     vatRatePercent: number;
     maxQtyPerVariantPerOrder: number;
@@ -931,6 +941,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
       lastMessageAt: socialAgo(22),
       lastMessagePreview: 'Is the navy jamdani panjabi available in size L? Price please.',
       lastReplyAt: null,
+      awaitingReply: true,
       createdAt: socialAgo(25),
       updatedAt: socialAgo(22),
     },
@@ -953,6 +964,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
       lastMessageAt: socialAgo(70),
       lastMessagePreview: 'Yes, we deliver nationwide — Sylhet usually takes 2 days.',
       lastReplyAt: socialAgo(70),
+      awaitingReply: false,
       createdAt: socialAgo(95),
       updatedAt: socialAgo(70),
     },
@@ -975,6 +987,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
       lastMessageAt: socialAgo(40),
       lastMessagePreview: 'What is the fabric of the emerald kurti? 😍',
       lastReplyAt: null,
+      awaitingReply: true,
       createdAt: socialAgo(40),
       updatedAt: socialAgo(40),
     },
@@ -997,6 +1010,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
       lastMessageAt: socialAgo(180),
       lastMessagePreview: 'Can I get the size chart for the denim jacket?',
       lastReplyAt: null,
+      awaitingReply: true,
       createdAt: socialAgo(180),
       updatedAt: socialAgo(180),
     },
@@ -1019,6 +1033,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
       lastMessageAt: socialAgo(12),
       lastMessagePreview: 'Is the handloom khadi panjabi in stock at Dhanmondi?',
       lastReplyAt: null,
+      awaitingReply: true,
       createdAt: socialAgo(12),
       updatedAt: socialAgo(12),
     },
@@ -1041,6 +1056,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
       lastMessageAt: socialAgo(60 * 20),
       lastMessagePreview: 'Confirmed — your order will be held at the Gulshan counter.',
       lastReplyAt: socialAgo(60 * 20),
+      awaitingReply: false,
       createdAt: socialAgo(60 * 26),
       updatedAt: socialAgo(60 * 20),
     },
@@ -1063,6 +1079,7 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
       lastMessageAt: socialAgo(60 * 5),
       lastMessagePreview: 'Where can I find the care guide for cotton sarees?',
       lastReplyAt: null,
+      awaitingReply: true,
       createdAt: socialAgo(60 * 5),
       updatedAt: socialAgo(60 * 5),
     },
@@ -1242,6 +1259,36 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
     },
   ];
 
+  const socialTemplates: SocialCannedReply[] = [
+    {
+      id: 'stpl-delivery',
+      title: 'Delivery timeline',
+      body: 'Thank you for reaching out to Alpona! We deliver nationwide. Dhaka usually arrives in 1-2 days and outside Dhaka in 2-4 days. Which product are you interested in?',
+      createdBy: 'u-admin-1',
+      createdByName: 'Farhan Kabir',
+      createdAt: socialAgo(60 * 24 * 7),
+      updatedAt: socialAgo(60 * 24 * 7),
+    },
+    {
+      id: 'stpl-payment',
+      title: 'Payment and COD',
+      body: 'We accept bKash, Nagad, cards, and cash on delivery. Share your delivery area and we will confirm the total with delivery charge.',
+      createdBy: 'u-admin-1',
+      createdByName: 'Farhan Kabir',
+      createdAt: socialAgo(60 * 24 * 7),
+      updatedAt: socialAgo(60 * 24 * 7),
+    },
+    {
+      id: 'stpl-size',
+      title: 'Size guidance',
+      body: 'Happy to help with sizing! Please share your usual size and the product name, and we will confirm the best fit and available stock.',
+      createdBy: 'u-admin-1',
+      createdByName: 'Farhan Kabir',
+      createdAt: socialAgo(60 * 24 * 7),
+      updatedAt: socialAgo(60 * 24 * 7),
+    },
+  ];
+
   const notifications: Notification[] = [
     {
       id: 'notif-001',
@@ -1262,6 +1309,47 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
       createdAt: nowIso,
     },
   ];
+
+  const reviews: Review[] = products.slice(0, 3).map((product, idx) => {
+    const customer = customers[(idx + 1) % customers.length];
+    return {
+      id: `rev-seed-${idx + 1}`,
+      productId: product.id,
+      productName: product.nameEn,
+      productNameBn: product.nameBn,
+      customerId: customer.id,
+      customerName: customer.name,
+      rating: idx === 2 ? 4 : 5,
+      comment:
+        idx === 2
+          ? 'Beautiful weave and accurate sizing. Delivery arrived within two days.'
+          : 'Rich fabric colour and neat stitching. Very comfortable for all-day wear.',
+      photoUrls: [],
+      sellerReply:
+        idx === 0
+          ? 'Thank you for shopping with Alpona! We appreciate your kind words.'
+          : undefined,
+      isApproved: true,
+      verifiedPurchase: true,
+      createdAt: new Date(Date.parse(nowIso) - (idx + 2) * 86400000).toISOString(),
+    };
+  });
+  const returnRequests: ReturnRequest[] = [];
+  const newsletterSubscribers: NewsletterSubscriber[] = [];
+  const loyaltyLedger: LoyaltyEntry[] = [];
+  for (const order of orders) {
+    if (order.paymentStatus !== OrderPaymentStatus.Paid) continue;
+    const points = Math.floor(order.grandTotalPoisha / 10000);
+    if (points <= 0) continue;
+    loyaltyLedger.push({
+      id: `loy-seed-${order.id}`,
+      customerId: order.customerId,
+      points,
+      reason: 'ORDER_PAID',
+      orderId: order.id,
+      createdAt: order.createdAt,
+    });
+  }
 
   return {
     outlets,
@@ -1291,7 +1379,12 @@ export function createSeedDatabase(nowIso = '2026-12-14T10:00:00.000Z'): MockDat
     socialConversations,
     socialMessages,
     socialNotes,
+    socialTemplates,
     wishlists: [],
+    reviews,
+    returnRequests,
+    newsletterSubscribers,
+    loyaltyLedger,
     settings: {
       vatRatePercent: 7.5,
       maxQtyPerVariantPerOrder: 5,

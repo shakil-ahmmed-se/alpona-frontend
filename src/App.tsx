@@ -32,7 +32,7 @@ import {
 } from './features/catalog/CatalogView';
 import { PromotionalPopup } from './features/catalog/PromotionalPopup';
 import { ProductDetailView } from './features/catalog/ProductDetailView';
-import { saveNewsletterEmail } from './features/catalog/seoAndGrowthHelpers';
+import { isValidNewsletterEmail } from './features/catalog/seoAndGrowthHelpers';
 import { WishlistProvider, useWishlist } from './features/catalog/WishlistContext';
 import {
   COLLECTION_GROUP_SLUGS,
@@ -149,7 +149,9 @@ function AppShell() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [categoryRequest, setCategoryRequest] = useState<CategorySelectRequest | null>(null);
   const [newsletterEmail, setNewsletterEmail] = useState('');
-  const [newsletterStatus, setNewsletterStatus] = useState<'idle' | 'saved' | 'duplicate' | 'invalid'>('idle');
+  const [newsletterStatus, setNewsletterStatus] = useState<
+    'idle' | 'saving' | 'saved' | 'duplicate' | 'invalid' | 'error'
+  >('idle');
 
   // Header navigation surfaces
   const [openMega, setOpenMega] = useState<MegaMenuId | null>(null);
@@ -1342,13 +1344,25 @@ function AppShell() {
               {locale === 'bn' ? SUPPORT_CHANNELS.hoursBn : SUPPORT_CHANNELS.hoursEn}
             </p>
 
-            <form
-              onSubmit={(e: FormEvent) => {
+                        <form
+              onSubmit={async (e: FormEvent) => {
                 e.preventDefault();
-                const status = saveNewsletterEmail(newsletterEmail);
-                setNewsletterStatus(status);
-                if (status === 'saved') {
-                  setNewsletterEmail('');
+                const email = newsletterEmail.trim();
+                if (!isValidNewsletterEmail(email)) {
+                  setNewsletterStatus('invalid');
+                  return;
+                }
+                setNewsletterStatus('saving');
+                try {
+                  const result = await repositories.newsletter.subscribe(email);
+                  if (result.alreadySubscribed) {
+                    setNewsletterStatus('duplicate');
+                  } else {
+                    setNewsletterStatus('saved');
+                    setNewsletterEmail('');
+                  }
+                } catch {
+                  setNewsletterStatus('error');
                 }
               }}
               noValidate
@@ -1365,32 +1379,40 @@ function AppShell() {
                   id="footer-newsletter"
                   type="email"
                   value={newsletterEmail}
+                  disabled={newsletterStatus === 'saving'}
                   onChange={(e) => {
                     setNewsletterEmail(e.target.value);
                     if (newsletterStatus !== 'idle') setNewsletterStatus('idle');
                   }}
                   placeholder={locale === 'bn' ? 'আপনার ইমেইল' : 'you@example.com'}
-                  className="min-w-0 flex-1 border border-ivory/20 bg-transparent px-3.5 py-2.5 text-xs text-ivory placeholder:text-stone-500 focus:border-amber-200 focus:outline-none"
+                  className="min-w-0 flex-1 border border-ivory/20 bg-transparent px-3.5 py-2.5 text-xs text-ivory placeholder:text-stone-500 focus:border-amber-200 focus:outline-none disabled:opacity-60"
                 />
                 <button
                   type="submit"
-                  className="shrink-0 cursor-pointer bg-amber-200 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink transition-colors hover:bg-amber-100"
+                  disabled={newsletterStatus === 'saving'}
+                  className="shrink-0 cursor-pointer bg-amber-200 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-ink transition-colors hover:bg-amber-100 disabled:opacity-60"
                 >
-                  {locale === 'bn' ? 'সাবস্ক্রাইব' : 'Join'}
+                  {newsletterStatus === 'saving'
+                    ? locale === 'bn'
+                      ? 'যাচ্ছে…'
+                      : 'Joining…'
+                    : locale === 'bn'
+                      ? 'সাবস্ক্রাইব'
+                      : 'Join'}
                 </button>
               </div>
               {newsletterStatus === 'saved' && (
                 <p role="status" className="text-[11px] text-amber-200">
                   {locale === 'bn'
-                    ? 'সংরক্ষিত হয়েছে (ফ্রন্টএন্ড প্রিভিউ)।'
-                    : 'Saved locally (frontend preview).'}
+                    ? 'সাবস্ক্রিপশন সফল হয়েছে! স্বাগতম ইমেইল পাঠানো হয়েছে।'
+                    : "You're subscribed! Check your inbox for a welcome email."}
                 </p>
               )}
               {newsletterStatus === 'duplicate' && (
                 <p role="status" className="text-[11px] text-stone-400">
                   {locale === 'bn'
-                    ? 'এই ইমেইলটি আগেই যুক্ত আছে।'
-                    : 'This email is already on your preview list.'}
+                    ? 'এই ইমেইলটি আগেই সাবস্ক্রাইব করা আছে।'
+                    : 'This email is already subscribed.'}
                 </p>
               )}
               {newsletterStatus === 'invalid' && (
@@ -1398,6 +1420,13 @@ function AppShell() {
                   {locale === 'bn'
                     ? 'সঠিক ইমেইল ঠিকানা লিখুন।'
                     : 'Please enter a valid email address.'}
+                </p>
+              )}
+              {newsletterStatus === 'error' && (
+                <p role="alert" className="text-[11px] text-rose-300">
+                  {locale === 'bn'
+                    ? 'এখন সাবস্ক্রাইব করা যায়নি। আবার চেষ্টা করুন।'
+                    : 'Could not subscribe right now. Please try again.'}
                 </p>
               )}
             </form>

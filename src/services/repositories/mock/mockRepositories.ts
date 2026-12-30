@@ -54,6 +54,7 @@ import {
   PaymentAttemptStatus,
   PaymentProviderCode,
   Role,
+  RETURN_REQUEST_STATUSES,
   SOCIAL_CHANNELS,
   SOCIAL_CHANNEL_LABELS,
   StockTransferStatus,
@@ -70,19 +71,29 @@ import {
   type Coupon,
   type Campaign,
   type CampaignCreateInput,
+  type CreateReturnRequestInput,
+  type CreateReviewInput,
   type Customer,
   type CustomerAddress,
   type DeliveryZone,
   type InventoryItem,
   type Invoice,
+  type LoyaltyAccount,
+  type NewsletterSubscribeResult,
+  type NewsletterSubscriber,
   type Order,
   type Outlet,
   type PaymentAttempt,
   type Poisha,
   type Product,
   type Refund,
+  type ReturnRequest,
+  type ReturnRequestStatus,
+  type Review,
   type Shipment,
   type SocialAccount,
+  type SocialCannedReply,
+  type SocialCannedReplyInput,
   type SocialChannel,
   type SocialChannelStatus,
   type SocialConversation,
@@ -120,6 +131,7 @@ import type {
   CustomerAddressInput,
   CustomerRepository,
   InventoryRepository,
+  NewsletterRepository,
   OrderFilterParams,
   OrderRepository,
   OrderTrackingBundle,
@@ -129,10 +141,17 @@ import type {
   ProductFilterParams,
   ProductListResult,
   ProductRepository,
+  ReturnRepository,
+  ReviewAdminFilters,
+  ReviewRepository,
   SettingsRepository,
   SocialInboxRepository,
   WishlistRepository,
 } from '../interfaces';
+import {
+  ACTIVE_RETURN_STATUSES,
+  isReturnTransitionAllowed,
+} from '../../../features/returns/returnWorkflow';
 
 import {
   DEMO_CUSTOMER_EMAIL,
@@ -571,6 +590,47 @@ export class MockProductRepository implements ProductRepository {
     mockDbStore.persist();
     return updated;
   }
+}
+
+type MockDb = ReturnType<typeof mockDbStore.getDb>;
+
+/** Credits 1 loyalty point per BDT 100 (10,000 poisha) once per paid order. */
+function mockAwardLoyalty(db: MockDb, order: Order): void {
+  if (order.paymentStatus !== OrderPaymentStatus.Paid) return;
+  const points = Math.floor(order.grandTotalPoisha / 10000);
+  if (!order.customerId || points <= 0) return;
+  db.loyaltyLedger ??= [];
+  if (db.loyaltyLedger.some((e) => e.orderId === order.id && e.reason === 'ORDER_PAID')) {
+    return;
+  }
+  db.loyaltyLedger.push({
+    id: `loy-${Date.now()}-${db.loyaltyLedger.length}`,
+    customerId: order.customerId,
+    points,
+    reason: 'ORDER_PAID',
+    orderId: order.id,
+    createdAt: new Date().toISOString(),
+  });
+}
+
+/** Reverses a prior ORDER_PAID entry once when an order is fully refunded. */
+function mockReverseLoyalty(db: MockDb, order: Order): void {
+  db.loyaltyLedger ??= [];
+  const awarded = db.loyaltyLedger.find(
+    (e) => e.orderId === order.id && e.reason === 'ORDER_PAID',
+  );
+  if (!awarded || awarded.points <= 0) return;
+  if (db.loyaltyLedger.some((e) => e.orderId === order.id && e.reason === 'ORDER_REFUNDED')) {
+    return;
+  }
+  db.loyaltyLedger.push({
+    id: `loy-${Date.now()}-${db.loyaltyLedger.length}`,
+    customerId: order.customerId,
+    points: -Math.abs(awarded.points),
+    reason: 'ORDER_REFUNDED',
+    orderId: order.id,
+    createdAt: new Date().toISOString(),
+  });
 }
 
 export class MockOrderRepository implements OrderRepository {
@@ -1046,6 +1106,7 @@ export class MockOrderRepository implements OrderRepository {
 
     db.orders.unshift(order);
     db.payments.unshift(attempt);
+    if (isPaidNow) mockAwardLoyalty(db, order);
     const invoice = isPaidNow || isCod ? this.ensureInvoiceForOrder(order) : null;
 
     if (input.staffDiscountPercent > 0) {
@@ -1121,6 +1182,7 @@ export class MockOrderRepository implements OrderRepository {
     if (cust) {
       cust.lifetimeValuePoisha += order.grandTotalPoisha;
     }
+    mockAwardLoyalty(db, order);
     this.ensureInvoiceForOrder(order);
     db.auditLogs.unshift({
       id: `aud-cod-${Date.now()}`,
@@ -1269,6 +1331,7 @@ export class MockOrderRepository implements OrderRepository {
       order.reservationExpiresAt = null;
       attempt.attemptStatus = PaymentAttemptStatus.Success;
       attempt.trxId = `TRX-${Date.now()}`;
+      mockAwardLoyalty(db, order);
       this.ensureInvoiceForOrder(order);
     } else {
       assertValidOrderPaymentTransition(order.paymentStatus, OrderPaymentStatus.PaymentFailed);
@@ -1560,6 +1623,7 @@ export class MockOrderRepository implements OrderRepository {
     order.paymentStatus = OrderPaymentStatus.Refunded;
     order.fulfillmentStatus = OrderFulfillmentStatus.Refunded;
     order.updatedAt = now;
+    mockReverseLoyalty(db, order);
     (db.refunds ??= []).unshift(refund);
     db.auditLogs.unshift({
       id: `aud-${Date.now()}`,
@@ -2038,6 +2102,22 @@ export class MockCustomerRepository implements CustomerRepository {
     if (idx === -1) throw new Error('Address not found');
     db.addresses.splice(idx, 1);
     mockDbStore.persist();
+  }
+
+  async getLoyalty(auth: AuthContext): Promise<LoyaltyAccount> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const customer = db.customers.find((c) => c.userId === valid.user.id);
+    if (!customer) return { points: 0, entries: [] };
+    const entries = (db.loyaltyLedger ?? [])
+      .filter((entry) => entry.customerId === customer.id)
+      .map((entry) => ({ ...entry }))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return {
+      points: entries.reduce((sum, entry) => sum + entry.points, 0),
+      entries,
+    };
   }
 }
 
@@ -2861,7 +2941,14 @@ export class MockSocialInboxRepository implements SocialInboxRepository {
     if (!Array.isArray(db.socialConversations)) db.socialConversations = [];
     if (!Array.isArray(db.socialMessages)) db.socialMessages = [];
     if (!Array.isArray(db.socialNotes)) db.socialNotes = [];
+    if (!Array.isArray(db.socialTemplates)) db.socialTemplates = [];
     return db;
+  }
+
+  private isAwaitingReply(row: SocialConversation): boolean {
+    if (row.status === 'RESOLVED') return false;
+    if (!row.lastReplyAt || !row.lastMessageAt) return true;
+    return Date.parse(row.lastMessageAt) > Date.parse(row.lastReplyAt);
   }
 
   private decorateConversation(row: SocialConversation): SocialConversation {
@@ -2883,7 +2970,23 @@ export class MockSocialInboxRepository implements SocialInboxRepository {
       ...row,
       assignedToName: assignee?.name ?? row.assignedToName ?? null,
       accountName: account?.name ?? row.accountName ?? null,
+      awaitingReply: this.isAwaitingReply(row),
     };
+  }
+
+  private decorateTemplate(row: SocialCannedReply): SocialCannedReply {
+    const db = this.ensure();
+    const author = row.createdBy ? db.users.find((u) => u.id === row.createdBy) : null;
+    return {
+      ...row,
+      createdByName: author?.name ?? row.createdByName ?? null,
+    };
+  }
+
+  private findTemplate(id: string): SocialCannedReply {
+    const row = this.ensure().socialTemplates.find((tpl) => tpl.id === id);
+    if (!row) throw new Error('Template not found');
+    return row;
   }
 
   private findConversation(id: string): SocialConversation {
@@ -3010,6 +3113,7 @@ export class MockSocialInboxRepository implements SocialInboxRepository {
           .toLowerCase()
           .includes(term);
       })
+      .filter((c) => (filters.awaitingReply ? this.isAwaitingReply(c) : true))
       .sort((a, b) => {
         const aTime = Date.parse(a.lastMessageAt ?? a.updatedAt);
         const bTime = Date.parse(b.lastMessageAt ?? b.updatedAt);
@@ -3026,6 +3130,7 @@ export class MockSocialInboxRepository implements SocialInboxRepository {
         inProgress: all.filter((c) => c.status === 'IN_PROGRESS').length,
         resolved: all.filter((c) => c.status === 'RESOLVED').length,
         unassigned: all.filter((c) => !c.assignedTo).length,
+        awaitingReply: all.filter((c) => this.isAwaitingReply(c)).length,
       },
     };
   }
@@ -3100,6 +3205,7 @@ export class MockSocialInboxRepository implements SocialInboxRepository {
       lastMessageAt: now,
       lastMessagePreview: socialTruncate(message, 180),
       lastReplyAt: null,
+      awaitingReply: true,
       createdAt: now,
       updatedAt: now,
     };
@@ -3246,6 +3352,140 @@ export class MockSocialInboxRepository implements SocialInboxRepository {
     };
   }
 
+  async retryMessage(
+    auth: AuthContext,
+    conversationId: string,
+    messageId: string,
+  ): Promise<SocialReplyResult> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const db = this.ensure();
+    const conversation = this.findConversation(conversationId);
+    const message = db.socialMessages.find(
+      (m) => m.id === messageId && m.conversationId === conversationId,
+    );
+    if (!message) throw new Error('Message not found');
+    if (message.direction !== 'OUTBOUND') {
+      throw new Error('Only outbound messages can be retried');
+    }
+    if (message.status !== 'FAILED') {
+      throw new Error('Only failed messages can be retried');
+    }
+    const isExternal =
+      conversation.source === 'META_WEBHOOK' && Boolean(conversation.externalThreadId);
+    if (
+      !isExternal ||
+      !(META_CONNECTED_SOCIAL_CHANNELS as readonly string[]).includes(conversation.channel)
+    ) {
+      throw new Error(
+        'Replies are not supported for this channel yet. Copy the reply and send it on the platform.',
+      );
+    }
+    const now = new Date().toISOString();
+    message.status = 'SENT';
+    message.providerMessageId = `mock-out-${Math.random().toString(36).slice(2, 10)}`;
+    message.errorMessage = null;
+    if (message.authorId) {
+      const author = db.users.find((u) => u.id === message.authorId);
+      if (author) message.authorName = author.name;
+    }
+    if (conversation.status === 'NEW' || conversation.status === 'RESOLVED') {
+      conversation.status = 'IN_PROGRESS';
+    }
+    conversation.lastReplyAt = now;
+    conversation.lastMessageAt = now;
+    conversation.lastMessagePreview = socialTruncate(message.body, 180);
+    conversation.updatedAt = now;
+    mockDbStore.persist();
+    return {
+      delivery: 'meta',
+      message: { ...message },
+      conversation: this.decorateConversation(conversation),
+    };
+  }
+
+  async listTemplates(auth: AuthContext): Promise<SocialCannedReply[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:read');
+    return [...this.ensure().socialTemplates]
+      .sort(
+        (a, b) =>
+          a.title.toLowerCase().localeCompare(b.title.toLowerCase()) ||
+          a.createdAt.localeCompare(b.createdAt),
+      )
+      .map((tpl) => this.decorateTemplate(tpl));
+  }
+
+  async createTemplate(
+    auth: AuthContext,
+    input: SocialCannedReplyInput,
+  ): Promise<SocialCannedReply> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const title = input.title.trim();
+    const body = input.body.trim();
+    if (!title) throw new Error('Template title is required');
+    if (title.length > 80) throw new Error('Template title must be 80 characters or fewer');
+    if (!body) throw new Error('Template message is required');
+    if (body.length > 2000) throw new Error('Template message must be 2000 characters or fewer');
+    const now = new Date().toISOString();
+    const row: SocialCannedReply = {
+      id: `stpl-${Math.random().toString(36).slice(2, 10)}`,
+      title,
+      body,
+      createdBy: valid.user.id,
+      createdByName: valid.user.name,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.ensure().socialTemplates.push(row);
+    mockDbStore.persist();
+    return this.decorateTemplate(row);
+  }
+
+  async updateTemplate(
+    auth: AuthContext,
+    id: string,
+    patch: Partial<SocialCannedReplyInput>,
+  ): Promise<SocialCannedReply> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const row = this.findTemplate(id);
+    const hasTitle = patch.title !== undefined;
+    const hasBody = patch.body !== undefined;
+    if (!hasTitle && !hasBody) throw new Error('Provide title and/or body to update');
+    if (hasTitle) {
+      const title = (patch.title ?? '').trim();
+      if (!title) throw new Error('Template title is required');
+      if (title.length > 80) throw new Error('Template title must be 80 characters or fewer');
+      row.title = title;
+    }
+    if (hasBody) {
+      const body = (patch.body ?? '').trim();
+      if (!body) throw new Error('Template message is required');
+      if (body.length > 2000) throw new Error('Template message must be 2000 characters or fewer');
+      row.body = body;
+    }
+    row.updatedAt = new Date().toISOString();
+    mockDbStore.persist();
+    return this.decorateTemplate(row);
+  }
+
+  async deleteTemplate(auth: AuthContext, id: string): Promise<void> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'contact:update');
+    const db = this.ensure();
+    const index = db.socialTemplates.findIndex((tpl) => tpl.id === id);
+    if (index < 0) throw new Error('Template not found');
+    db.socialTemplates.splice(index, 1);
+    mockDbStore.persist();
+  }
+
   async searchProducts(
     auth: AuthContext,
     query: string,
@@ -3330,5 +3570,332 @@ export class MockSocialInboxRepository implements SocialInboxRepository {
         suggestedReply,
       };
     });
+  }
+}
+
+export class MockReviewRepository implements ReviewRepository {
+  private ensure(db: MockDb) {
+    if (!Array.isArray(db.reviews)) db.reviews = [];
+    return db.reviews;
+  }
+
+  private enrich(db: MockDb, review: Review): Review {
+    const product = db.products.find((p) => p.id === review.productId);
+    return {
+      ...review,
+      photoUrls: [...(review.photoUrls ?? [])],
+      productName: review.productName ?? product?.nameEn,
+      productNameBn: review.productNameBn ?? product?.nameBn,
+    };
+  }
+
+  async listApproved(productId?: string): Promise<Review[]> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    return this.ensure(db)
+      .filter((r) => r.isApproved && (!productId || r.productId === productId))
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((r) => this.enrich(db, r));
+  }
+
+  async listAdmin(auth: AuthContext, filters: ReviewAdminFilters = {}): Promise<Review[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'reviews:moderate');
+    const db = mockDbStore.getDb();
+    return this.ensure(db)
+      .filter((r) => {
+        if (filters.status === 'pending' && r.isApproved) return false;
+        if (filters.status === 'approved' && !r.isApproved) return false;
+        if (filters.productId && r.productId !== filters.productId) return false;
+        return true;
+      })
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((r) => this.enrich(db, r));
+  }
+
+  async create(auth: AuthContext, input: CreateReviewInput): Promise<Review> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const reviews = this.ensure(db);
+    const product = db.products.find((p) => p.id === input.productId);
+    if (!product) throw new Error('Product not found');
+    const rating = Math.round(Number(input.rating));
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+      throw new Error('Rating must be between 1 and 5.');
+    }
+    const comment = String(input.comment ?? '').trim();
+    if (comment.length < 2) throw new Error('Please write a short review.');
+    const customer = db.customers.find((c) => c.userId === valid.user.id);
+    const customerId = customer?.id ?? valid.user.id;
+    if (reviews.some((r) => r.productId === input.productId && r.customerId === customerId)) {
+      throw new Error('You have already reviewed this product.');
+    }
+    const verifiedPurchase = db.orders.some(
+      (order) =>
+        order.customerId === customerId &&
+        (order.paymentStatus === OrderPaymentStatus.Paid ||
+          order.fulfillmentStatus === OrderFulfillmentStatus.Delivered) &&
+        order.items.some(
+          (item) =>
+            db.variants.find((v) => v.id === item.variantId)?.productId === input.productId,
+        ),
+    );
+    const now = new Date().toISOString();
+    const review: Review = {
+      id: `rev-${Date.now()}`,
+      productId: input.productId,
+      productName: product.nameEn,
+      productNameBn: product.nameBn,
+      customerId,
+      customerName:
+        input.customerName?.trim() || customer?.name || valid.user.name || 'Verified Buyer',
+      rating,
+      comment,
+      photoUrls: Array.isArray(input.photoUrls) ? input.photoUrls.slice(0, 6) : [],
+      isApproved: true,
+      verifiedPurchase,
+      createdAt: now,
+    };
+    reviews.unshift(review);
+    mockDbStore.persist();
+    return this.enrich(db, review);
+  }
+
+  async setApproval(auth: AuthContext, id: string, isApproved: boolean): Promise<Review> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'reviews:moderate');
+    const db = mockDbStore.getDb();
+    const review = this.ensure(db).find((r) => r.id === id);
+    if (!review) throw new Error('Review not found');
+    review.isApproved = isApproved;
+    mockDbStore.persist();
+    return this.enrich(db, review);
+  }
+
+  async reply(auth: AuthContext, id: string, reply: string): Promise<Review> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'reviews:moderate');
+    const trimmed = String(reply ?? '').trim();
+    if (!trimmed) throw new Error('Reply cannot be empty');
+    const db = mockDbStore.getDb();
+    const review = this.ensure(db).find((r) => r.id === id);
+    if (!review) throw new Error('Review not found');
+    review.sellerReply = trimmed;
+    mockDbStore.persist();
+    return this.enrich(db, review);
+  }
+
+  async remove(auth: AuthContext, id: string): Promise<void> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'reviews:moderate');
+    const db = mockDbStore.getDb();
+    const reviews = this.ensure(db);
+    const idx = reviews.findIndex((r) => r.id === id);
+    if (idx === -1) throw new Error('Review not found');
+    reviews.splice(idx, 1);
+    mockDbStore.persist();
+  }
+}
+
+export class MockReturnRepository implements ReturnRepository {
+  private ensure(db: MockDb) {
+    if (!Array.isArray(db.returnRequests)) db.returnRequests = [];
+    return db.returnRequests;
+  }
+
+  private enrich(db: MockDb, row: ReturnRequest): ReturnRequest {
+    const order = db.orders.find((o) => o.id === row.orderId);
+    const customer = db.customers.find((c) => c.id === row.customerId);
+    return {
+      ...row,
+      orderNumber: order?.orderNumber ?? row.orderNumber,
+      customerName: customer?.name ?? row.customerName,
+    };
+  }
+
+  async list(auth: AuthContext): Promise<ReturnRequest[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const rows = this.ensure(db);
+    let scoped: ReturnRequest[];
+    if (valid.user.role === Role.Customer) {
+      const customer = db.customers.find((c) => c.userId === valid.user.id);
+      const ids = [customer?.id, valid.user.id].filter(Boolean);
+      scoped = rows.filter((r) => ids.includes(r.customerId));
+    } else if (valid.user.role === Role.Admin) {
+      scoped = rows.slice();
+    } else {
+      const allowedOutlets = new Set(valid.user.outletIds ?? []);
+      scoped = rows.filter((r) => {
+        const order = db.orders.find((o) => o.id === r.orderId);
+        return order ? allowedOutlets.has(order.outletId) : false;
+      });
+    }
+    return scoped
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((r) => this.enrich(db, r));
+  }
+
+  async create(auth: AuthContext, input: CreateReturnRequestInput): Promise<ReturnRequest> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const rows = this.ensure(db);
+    const order = db.orders.find((o) => o.id === input.orderId);
+    if (!order) throw new Error('Order not found');
+    const customer = db.customers.find((c) => c.userId === valid.user.id);
+    const ownerIds = [customer?.id, valid.user.id].filter(Boolean);
+    if (!ownerIds.includes(order.customerId)) {
+      throw new Error('You can only request a return or exchange for your own orders');
+    }
+    if (order.fulfillmentStatus !== OrderFulfillmentStatus.Delivered) {
+      throw new Error('Only delivered orders are eligible for return or exchange');
+    }
+    const reason = String(input.reason ?? '').trim();
+    if (reason.length < 3) throw new Error('Please describe the reason in a little more detail.');
+    if (
+      rows.some(
+        (r) => r.orderId === order.id && ACTIVE_RETURN_STATUSES.includes(r.status),
+      )
+    ) {
+      throw new Error('An active return or exchange request already exists for this order');
+    }
+    const type = input.requestType === 'EXCHANGE' ? 'EXCHANGE' : 'RETURN';
+    const now = new Date().toISOString();
+    const next: ReturnRequest = {
+      id: `ret-${Date.now()}`,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      customerId: customer?.id ?? valid.user.id,
+      customerName: customer?.name ?? valid.user.name,
+      type,
+      reason,
+      status: 'REQUESTED',
+      createdAt: now,
+      updatedAt: now,
+    };
+    rows.unshift(next);
+    db.auditLogs.unshift({
+      id: `aud-ret-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: order.outletId,
+      action: 'RETURN_REQUESTED',
+      entityType: 'return_request',
+      entityId: next.id,
+      beforeSummary: null,
+      afterSummary: `${type} for ${order.orderNumber}`,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return this.enrich(db, next);
+  }
+
+  async updateStatus(
+    auth: AuthContext,
+    id: string,
+    status: ReturnRequestStatus,
+    adminNotes?: string,
+  ): Promise<ReturnRequest> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    const db = mockDbStore.getDb();
+    const rows = this.ensure(db);
+    const row = rows.find((r) => r.id === id);
+    if (!row) throw new Error('Return request not found');
+    const order = db.orders.find((o) => o.id === row.orderId);
+    assertCan(valid.user, 'order:update:status', {
+      outletId: order?.outletId ?? '',
+    });
+    if (!(RETURN_REQUEST_STATUSES as readonly string[]).includes(status)) {
+      throw new Error('Invalid return status');
+    }
+    const current = row.status;
+    if (!isReturnTransitionAllowed(row.type, current, status)) {
+      throw new Error(
+        `Cannot transition ${row.type.toLowerCase()} request from ${current} to ${status}`,
+      );
+    }
+    const now = new Date().toISOString();
+    row.status = status;
+    if (adminNotes !== undefined) {
+      row.adminNotes = String(adminNotes).trim() || undefined;
+    }
+    row.updatedAt = now;
+    db.auditLogs.unshift({
+      id: `aud-ret-${Date.now()}`,
+      actorId: valid.user.id,
+      actorRole: valid.user.role,
+      outletId: order?.outletId ?? null,
+      action: 'RETURN_STATUS_UPDATE',
+      entityType: 'return_request',
+      entityId: row.id,
+      beforeSummary: current,
+      afterSummary: status,
+      createdAt: now,
+    });
+    mockDbStore.persist();
+    return this.enrich(db, row);
+  }
+}
+
+export class MockNewsletterRepository implements NewsletterRepository {
+  private ensure(db: MockDb) {
+    if (!Array.isArray(db.newsletterSubscribers)) db.newsletterSubscribers = [];
+    return db.newsletterSubscribers;
+  }
+
+  async subscribe(email: string): Promise<NewsletterSubscribeResult> {
+    await mockDbStore.simulateNetwork(false);
+    const db = mockDbStore.getDb();
+    const list = this.ensure(db);
+    const normalized = String(email ?? '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    const existing = list.find((row) => row.email === normalized);
+    if (existing) {
+      return { subscriber: { ...existing }, alreadySubscribed: true };
+    }
+    const subscriber: NewsletterSubscriber = {
+      id: `sub-${Date.now()}`,
+      email: normalized,
+      createdAt: new Date().toISOString(),
+    };
+    list.push(subscriber);
+    mockDbStore.persist();
+    return { subscriber: { ...subscriber }, alreadySubscribed: false };
+  }
+
+  async listAdmin(auth: AuthContext): Promise<NewsletterSubscriber[]> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'coupons:write');
+    const db = mockDbStore.getDb();
+    return this.ensure(db)
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((row) => ({ ...row }));
+  }
+
+  async removeAdmin(auth: AuthContext, id: string): Promise<void> {
+    await mockDbStore.simulateNetwork(false);
+    const valid = assertValidSession(auth);
+    assertCan(valid.user, 'coupons:write');
+    const db = mockDbStore.getDb();
+    const list = this.ensure(db);
+    const idx = list.findIndex((row) => row.id === id);
+    if (idx === -1) throw new Error('Subscriber not found');
+    list.splice(idx, 1);
+    mockDbStore.persist();
   }
 }

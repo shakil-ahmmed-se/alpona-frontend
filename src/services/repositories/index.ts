@@ -9,8 +9,11 @@ import type {
   ContactRepository,
   CustomerRepository,
   InventoryRepository,
+  NewsletterRepository,
   OrderRepository,
   ProductRepository,
+  ReturnRepository,
+  ReviewRepository,
   SettingsRepository,
   SocialInboxRepository,
   WishlistRepository,
@@ -21,8 +24,11 @@ import {
   HttpContactRepository,
   HttpCustomerRepository,
   HttpInventoryRepository,
+  HttpNewsletterRepository,
   HttpOrderRepository,
   HttpProductRepository,
+  HttpReturnRepository,
+  HttpReviewRepository,
   HttpSettingsRepository,
   HttpSocialInboxRepository,
   HttpWishlistRepository,
@@ -33,8 +39,11 @@ import {
   MockContactRepository,
   MockCustomerRepository,
   MockInventoryRepository,
+  MockNewsletterRepository,
   MockOrderRepository,
   MockProductRepository,
+  MockReturnRepository,
+  MockReviewRepository,
   MockSettingsRepository,
   MockSocialInboxRepository,
   MockWishlistRepository,
@@ -52,6 +61,9 @@ export interface RepositoryRegistry {
   readonly customers: CustomerRepository;
   readonly settings: SettingsRepository;
   readonly wishlist: WishlistRepository;
+  readonly reviews: ReviewRepository;
+  readonly returns: ReturnRepository;
+  readonly newsletter: NewsletterRepository;
 }
 
 const rawSource =
@@ -75,6 +87,9 @@ export const repositories: RepositoryRegistry =
         customers: new HttpCustomerRepository(),
         settings: new HttpSettingsRepository(),
         wishlist: new HttpWishlistRepository(),
+        reviews: new HttpReviewRepository(),
+        returns: new HttpReturnRepository(),
+        newsletter: new HttpNewsletterRepository(),
       }
     : {
         dataSource: 'mock',
@@ -88,4 +103,7 @@ export const repositories: RepositoryRegistry =
         customers: new MockCustomerRepository(),
         settings: new MockSettingsRepository(),
         wishlist: new MockWishlistRepository(),
+        reviews: new MockReviewRepository(),
+        returns: new MockReturnRepository(),
+        newsletter: new MockNewsletterRepository(),
       };

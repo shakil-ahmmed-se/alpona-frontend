@@ -340,6 +340,27 @@ export function SocialPosOrderModal({
     setSubmitting(true);
     try {
       const bundle = await repositories.orders.createStaffOrder(session, parsed.data);
+      // Leave an internal timeline note on the originating social conversation
+      // so staff can see the order number and total without leaving the chat.
+      if (prefill?.sourceConversationId && session) {
+        try {
+          const itemCount = bundle.order.items.reduce((sum, item) => sum + item.qty, 0);
+          const socialT = dict.backoffice.socialInbox as unknown as Record<string, string>;
+          const note = String(socialT.orderNote ?? '')
+            .replace('{order}', bundle.order.orderNumber)
+            .replace('{items}', formatCount(itemCount))
+            .replace('{total}', formatPrice(bundle.order.grandTotalPoisha));
+          if (note.trim()) {
+            await repositories.socialInbox.addNote(
+              session,
+              prefill.sourceConversationId,
+              note,
+            );
+          }
+        } catch {
+          // The order already exists; failing to add the timeline note must not block it.
+        }
+      }
       await onOrderCreated(bundle);
     } catch (err) {
       setErrorMsg(handleApiError(err));
