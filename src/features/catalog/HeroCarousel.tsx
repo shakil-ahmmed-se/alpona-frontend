@@ -219,10 +219,6 @@ export function HeroCarousel({
     <section
       aria-roledescription="carousel"
       aria-label={locale === 'bn' ? 'বিশেষ কালেকশন ব্যানার' : 'Featured Collections Banner'}
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocusCapture={() => setPaused(true)}
-      onBlurCapture={() => setPaused(false)}
       onKeyDown={handleKeyDown}
       className="relative min-w-0 overflow-hidden bg-stone-950 text-white"
     >
