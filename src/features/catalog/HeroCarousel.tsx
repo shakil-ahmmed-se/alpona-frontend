@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../app/i18n';
 import { ProductImageFrame } from '../../shared/ui/Primitives';
+import { RichText } from '../../shared/ui/RichText';
 
 interface HeroSlide {
   id: string;
@@ -297,7 +298,7 @@ export function HeroCarousel({
           </h1>
 
           <p className="max-w-xl text-sm leading-relaxed text-stone-200/90 sm:text-[15px] lg:text-[17px]">
-            {body}
+            <RichText html={body} />
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
