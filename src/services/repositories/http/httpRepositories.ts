@@ -358,6 +358,16 @@ function mapBackendOrderItem(item: any): Order['items'][number] {
 
 function mapBackendOrder(order: any, items?: any[]): Order {
   const rawItems = items ?? order.items ?? [];
+  const paymentMethod = fromBackendPaymentMethod(order.paymentMethod);
+  const rawPaymentStatus = String(order.paymentStatus ?? '').toUpperCase();
+  // Backend COD orders stay UNPAID (or PARTIAL after a partial collection)
+  // until fully collected; surface them as COD_PENDING so the UI shows the
+  // "Pay on delivery" badge and the back-office "Collect COD" action.
+  const paymentStatus =
+    paymentMethod === PaymentProviderCode.Cod &&
+    ['UNPAID', 'PENDING_PAYMENT', 'PARTIAL', 'COD_PENDING'].includes(rawPaymentStatus)
+      ? OrderPaymentStatus.CodPending
+      : fromBackendPaymentStatus(order.paymentStatus);
   return {
     id: order.id,
     orderNumber: order.orderNumber,
@@ -381,8 +391,8 @@ function mapBackendOrder(order: any, items?: any[]): Order {
       streetLine: order.shippingAddress?.streetAddress ?? '',
     },
     deliveryNotes: order.deliveryNotes ?? '',
-    paymentMethod: fromBackendPaymentMethod(order.paymentMethod),
-    paymentStatus: fromBackendPaymentStatus(order.paymentStatus),
+    paymentMethod,
+    paymentStatus,
     fulfillmentStatus: fromBackendFulfillmentStatus(order.status),
     subtotalPoisha: Number(order.subtotalPoisha ?? 0),
     discountPoisha: Number(order.discountPoisha ?? 0),

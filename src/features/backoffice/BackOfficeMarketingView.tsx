@@ -141,10 +141,12 @@ export function BackOfficeMarketingView({ products }: BackOfficeMarketingViewPro
         body: JSON.stringify({ title: fsTitle.trim(), discountPercent: discount, endsAt: `${fsEnds}T23:59:59.000Z` }),
       });
       if (!res.ok) throw new Error(await res.text());
-      const created = await res.json();
+      const created = (await res.json()) as FlashSale;
       setFlashSales((prev) => [created, ...prev]);
       setFsTitle('');
-      setSavedNotice(`Flash sale "${created.title}" created.`);
+      setSavedNotice(
+        `Flash sale "${locale === 'bn' ? created.titleBn : created.titleEn}" created.`,
+      );
     } catch (err) {
       setFsError(err instanceof Error ? err.message : 'Failed');
     } finally {

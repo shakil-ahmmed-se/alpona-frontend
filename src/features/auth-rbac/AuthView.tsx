@@ -41,7 +41,7 @@ const BACKEND_DEMO_CREDENTIALS = [
 ];
 
 export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
-  const { session, login, loginWithOtp, loginWithGoogleCode, loginWithFacebookCode, logout } =
+  const { session, login, register, loginWithOtp, loginWithGoogleCode, loginWithFacebookCode, logout } =
     useAuth();
   const { dict } = useI18n();
   const { toast } = useToast();
@@ -227,7 +227,7 @@ export function AuthView({ onSuccessNavigate, onTrackOrder }: AuthViewProps) {
     setErrorMsg(null);
     setSubmitting(true);
     try {
-      const next = await repositories.auth.register(name, email, password);
+      const next = await register(name, email, password);
       notifySignedIn(next.user.name);
       onSuccessNavigate(next.user.role === Role.Customer ? 'shop' : 'backoffice');
     } catch (err) {
