@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2, Edit2 } from 'lucide-react';
 import { mockDbStore } from '../../services/mockDb';
 import { uploadAdminImage } from '../../services/mediaUpload';
 
@@ -43,6 +43,10 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
 
   const [secType, setSecType] = useState('hero');
   const [secTitle, setSecTitle] = useState('');
+
+  const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
+  const [editingCampaignId, setEditingCampaignId] = useState<string | null>(null);
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -128,6 +132,83 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
     }
   }
 
+  async function handleUpdateBanner(e: FormEvent) {
+    e.preventDefault();
+    if (!editingBannerId) return;
+    setLoading(true);
+    try {
+      await cmsRequest(`/admin/banners/${editingBannerId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          titleEn: bannerTitle.trim() || undefined,
+          desktopImageUrl: bannerImage.trim() || undefined,
+          ctaUrl: bannerCtaUrl.trim() || undefined,
+          isActive: true,
+        }),
+      });
+      setBannerTitle('');
+      setBannerImage('');
+      setBannerCtaUrl('/');
+      setEditingBannerId(null);
+      await loadAll();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Failed to update banner');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleUpdateCampaign(e: FormEvent) {
+    e.preventDefault();
+    if (!editingCampaignId) return;
+    setLoading(true);
+    try {
+      await cmsRequest(`/admin/campaigns/${editingCampaignId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: campName.trim() || undefined,
+          slug: campSlug.trim().toLowerCase() || undefined,
+          discountType: 'PERCENT',
+          discountValue: Number(campDiscount) || 10,
+          status: 'ACTIVE',
+        }),
+      });
+      setCampName('');
+      setCampSlug('');
+      setCampDiscount('10');
+      setEditingCampaignId(null);
+      await loadAll();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Failed to update campaign');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleUpdateSection(e: FormEvent) {
+    e.preventDefault();
+    if (!editingSectionId) return;
+    setLoading(true);
+    try {
+      await cmsRequest(`/admin/cms/sections/${editingSectionId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          sectionType: secType,
+          titleEn: secTitle.trim() || undefined,
+          status: 'PUBLISHED',
+          displayOrder: sections.length,
+        }),
+      });
+      setSecTitle('');
+      setEditingSectionId(null);
+      await loadAll();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Failed to update section');
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleDelete(endpoint: string) {
     try {
       await cmsRequest(endpoint, { method: 'DELETE' });
@@ -168,7 +249,14 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
 
       {subTab === 'banners' && (
         <div className="bg-white border border-stone-200 rounded-xl p-5 space-y-4">
-          <form onSubmit={handleAddBanner} className="grid gap-3 sm:grid-cols-4 items-end">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (editingBannerId) return handleUpdateBanner(e);
+              void handleAddBanner(e);
+            }}
+            className="grid gap-3 sm:grid-cols-4 items-end"
+          >
             <div>
               <label className="block text-xs text-stone-600 mb-1">Title</label>
               <input
@@ -205,29 +293,92 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
                 </label>
               </div>
             </div>
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-stone-900 text-white rounded-lg cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add Banner
-            </button>
-          </form>
-          <div className="divide-y divide-stone-100">
-            {banners.map((b) => (
-              <div key={b.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                <div>
-                  <p className="font-medium text-stone-900">{b.title_en || b.titleEn || b.id}</p>
-                  <p className="text-stone-500 truncate max-w-md">{b.desktop_image_url || b.desktopImageUrl}</p>
-                </div>
+            {editingBannerId ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => void handleDelete(`/admin/banners/${b.id}`)}
-                  className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                  onClick={() => {
+                    setBannerTitle('');
+                    setBannerImage('');
+                    setBannerCtaUrl('/');
+                    setEditingBannerId(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-stone-600 hover:bg-stone-50 rounded-lg cursor-pointer border border-stone-200"
                 >
-                  <Trash2 className="w-4 h-4" />
+                  Cancel
                 </button>
-              </div>
-            ))}
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-stone-900 text-white rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Update Banner
+                </button>
+              </>
+            ) : (
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-stone-900 text-white rounded-lg cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Banner
+              </button>
+            )}
+          </form>
+          <div className="divide-y divide-stone-100">
+            {banners.map((b) => {
+              const isEditing = editingBannerId === b.id;
+              return (
+                <div
+                  key={b.id}
+                  className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <p className="font-medium text-stone-900">
+                      {b.title_en || b.titleEn || b.id}
+                    </p>
+                    <p className="text-stone-500 truncate max-w-md">
+                      {b.desktop_image_url || b.desktopImageUrl}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {isEditing ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBannerTitle('');
+                          setBannerImage('');
+                          setBannerCtaUrl('/');
+                          setEditingBannerId(null);
+                        }}
+                        className="p-1.5 text-stone-600 hover:bg-stone-50 rounded cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBannerTitle(b.title_en || b.titleEn || '');
+                          setBannerImage(b.desktop_image_url || b.desktopImageUrl || '');
+                          setBannerCtaUrl(b.cta_url || b.ctaUrl || '/');
+                          setEditingBannerId(b.id);
+                        }}
+                        className="p-1.5 text-stone-600 hover:bg-stone-50 rounded cursor-pointer"
+                        title="Edit"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(`/admin/banners/${b.id}`)}
+                      className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
             {banners.length === 0 && <p className="text-xs text-stone-500 py-3">No banners yet.</p>}
           </div>
         </div>
@@ -235,7 +386,14 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
 
       {subTab === 'campaigns' && (
         <div className="bg-white border border-stone-200 rounded-xl p-5 space-y-4">
-          <form onSubmit={handleAddCampaign} className="grid gap-3 sm:grid-cols-4 items-end">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (editingCampaignId) return handleUpdateCampaign(e);
+              void handleAddCampaign(e);
+            }}
+            className="grid gap-3 sm:grid-cols-4 items-end"
+          >
             <div>
               <label className="block text-xs text-stone-600 mb-1">Event Name *</label>
               <input
@@ -265,29 +423,90 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
                 className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg"
               />
             </div>
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-stone-900 text-white rounded-lg cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add Event
-            </button>
-          </form>
-          <div className="divide-y divide-stone-100">
-            {campaigns.map((c) => (
-              <div key={c.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                <div>
-                  <p className="font-medium text-stone-900">{c.name}</p>
-                  <p className="text-stone-500">{c.slug} · {c.status}</p>
-                </div>
+            {editingCampaignId ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => void handleDelete(`/admin/campaigns/${c.id}`)}
-                  className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                  onClick={() => {
+                    setCampName('');
+                    setCampSlug('');
+                    setCampDiscount('10');
+                    setEditingCampaignId(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-stone-600 hover:bg-stone-50 rounded-lg cursor-pointer border border-stone-200"
                 >
-                  <Trash2 className="w-4 h-4" />
+                  Cancel
                 </button>
-              </div>
-            ))}
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-stone-900 text-white rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Update Event
+                </button>
+              </>
+            ) : (
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-stone-900 text-white rounded-lg cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Event
+              </button>
+            )}
+          </form>
+          <div className="divide-y divide-stone-100">
+            {campaigns.map((c) => {
+              const isEditing = editingCampaignId === c.id;
+              return (
+                <div
+                  key={c.id}
+                  className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <p className="font-medium text-stone-900">{c.name}</p>
+                    <p className="text-stone-500">{c.slug} · {c.status}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {isEditing ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCampName('');
+                          setCampSlug('');
+                          setCampDiscount('10');
+                          setEditingCampaignId(null);
+                        }}
+                        className="p-1.5 text-stone-600 hover:bg-stone-50 rounded cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCampName(c.name || '');
+                          setCampSlug(c.slug || '');
+                          setCampDiscount(
+                            String(c.discount_value ?? c.discountValue ?? '10'),
+                          );
+                          setEditingCampaignId(c.id);
+                        }}
+                        className="p-1.5 text-stone-600 hover:bg-stone-50 rounded cursor-pointer"
+                        title="Edit"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(`/admin/campaigns/${c.id}`)}
+                      className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
             {campaigns.length === 0 && <p className="text-xs text-stone-500 py-3">No campaigns yet.</p>}
           </div>
         </div>
@@ -295,7 +514,14 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
 
       {subTab === 'sections' && (
         <div className="bg-white border border-stone-200 rounded-xl p-5 space-y-4">
-          <form onSubmit={handleAddSection} className="grid gap-3 sm:grid-cols-3 items-end">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (editingSectionId) return handleUpdateSection(e);
+              void handleAddSection(e);
+            }}
+            className="grid gap-3 sm:grid-cols-3 items-end"
+          >
             <div>
               <label className="block text-xs text-stone-600 mb-1">Section Type</label>
               <select
@@ -323,29 +549,89 @@ export function BackOfficeCmsView({ onError }: { onError: (msg: string) => void 
                 className="w-full px-3 py-2 text-xs border border-stone-300 rounded-lg"
               />
             </div>
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-stone-900 text-white rounded-lg cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> Add Section
-            </button>
-          </form>
-          <div className="divide-y divide-stone-100">
-            {sections.map((s) => (
-              <div key={s.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                <div>
-                  <p className="font-medium text-stone-900">{s.title_en || s.section_type}</p>
-                  <p className="text-stone-500">{s.section_type} · {s.status}</p>
-                </div>
+            {editingSectionId ? (
+              <>
                 <button
                   type="button"
-                  onClick={() => void handleDelete(`/admin/cms/sections/${s.id}`)}
-                  className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                  onClick={() => {
+                    setSecTitle('');
+                    setEditingSectionId(null);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-stone-600 hover:bg-stone-50 rounded-lg cursor-pointer border border-stone-200"
                 >
-                  <Trash2 className="w-4 h-4" />
+                  Cancel
                 </button>
-              </div>
-            ))}
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-stone-900 text-white rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Update Section
+                </button>
+              </>
+            ) : (
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-stone-900 text-white rounded-lg cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Section
+              </button>
+            )}
+          </form>
+          <div className="divide-y divide-stone-100">
+            {sections.map((s) => {
+              const isEditing = editingSectionId === s.id;
+              return (
+                <div
+                  key={s.id}
+                  className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div>
+                    <p className="font-medium text-stone-900">
+                      {s.title_en || s.section_type}
+                    </p>
+                    <p className="text-stone-500">
+                      {s.section_type} · {s.status}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {isEditing ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSecTitle('');
+                          setEditingSectionId(null);
+                        }}
+                        className="p-1.5 text-stone-600 hover:bg-stone-50 rounded cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSecType(s.section_type || 'hero');
+                          setSecTitle(s.title_en || s.title || '');
+                          setEditingSectionId(s.id);
+                        }}
+                        className="p-1.5 text-stone-600 hover:bg-stone-50 rounded cursor-pointer"
+                        title="Edit"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDelete(`/admin/cms/sections/${s.id}`)
+                      }
+                      className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
             {sections.length === 0 && <p className="text-xs text-stone-500 py-3">No homepage sections yet.</p>}
           </div>
         </div>
